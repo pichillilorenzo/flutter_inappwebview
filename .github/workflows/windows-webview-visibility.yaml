@@ -45,6 +45,8 @@ jobs:
         run: sh flutter_inappwebview_windows/windows/test/run_delayed_texture_trim_tests.sh
       - name: Test production GPU and CPU trim methods with platform doubles
         run: python3 flutter_inappwebview_windows/tool/test_hidden_texture_trim.py --sanitize
+      - name: Test production content scale and pointer mapping with platform doubles
+        run: python3 flutter_inappwebview_windows/tool/test_viewport_scale.py --sanitize
 
   test:
     name: Windows checks (texture fallback ${{ matrix.texture_fallback }})

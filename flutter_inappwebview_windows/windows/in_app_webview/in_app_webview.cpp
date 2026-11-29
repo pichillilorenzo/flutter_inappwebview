@@ -4257,8 +4257,19 @@ namespace flutter_inappwebview_plugin
       return;
     }
 
+    if ((hostWindow_ || surface_) && width > 0 && height > 0 &&
+        surfaceScaleFactor_ != scale_factor) {
+      wil::com_ptr<ICoreWebView2Controller3> controller3;
+      if (SUCCEEDED(webViewController->QueryInterface(IID_PPV_ARGS(&controller3)))) {
+        failedLog(controller3->put_BoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS));
+        failedLog(controller3->put_ShouldDetectMonitorScaleChanges(FALSE));
+        failedLog(controller3->put_RasterizationScale(scale_factor));
+      }
+    }
+
     if (hostWindow_ && width > 0 && height > 0) {
       scaleFactor_ = scale_factor;
+      surfaceScaleFactor_ = scale_factor;
       const SIZE size = { static_cast<LONG>(width * scale_factor),
                           static_cast<LONG>(height * scale_factor) };
       if (size.cx != surfaceSize_.cx || size.cy != surfaceSize_.cy) {
@@ -4294,11 +4305,6 @@ namespace flutter_inappwebview_plugin
       surfaceSize_ = { static_cast<LONG>(scaled_width),
         static_cast<LONG>(scaled_height) };
 
-      wil::com_ptr<ICoreWebView2Controller3> webViewController3;
-      if (SUCCEEDED(webViewController->QueryInterface(IID_PPV_ARGS(&webViewController3)))) {
-        webViewController3->put_RasterizationScale(scale_factor);
-      }
-
       if (webViewController->put_Bounds(bounds) != S_OK) {
         std::cerr << "Setting webview bounds failed." << std::endl;
       }
@@ -4315,7 +4321,6 @@ namespace flutter_inappwebview_plugin
       return;
     }
 
-    scaleFactor_ = scale_factor;
     auto scaled_x = static_cast<int>(x * scale_factor);
     auto scaled_y = static_cast<int>(y * scale_factor);
     const bool moved = widgetOffset_.x != scaled_x || widgetOffset_.y != scaled_y;

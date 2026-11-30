@@ -690,7 +690,55 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
     _controller._sendKeyEvent(type, keyCode, scanCode, modifiers, characters);
 
+    // The key already went to WebKit. For app-level chords (Ctrl/Alt/Meta +
+    // a non-editing key) and function keys, also let the event continue up
+    // the Flutter focus tree, so the host app's shortcuts (e.g. a
+    // FocusManager late key handler) still work while the WebView is focused.
+    // Text typing and editing chords (copy/paste/undo/select-all/navigation)
+    // stay consumed by the WebView.
+    if (_isAppShortcutKey(event.logicalKey, modifiers)) {
+      return KeyEventResult.ignored;
+    }
     return KeyEventResult.handled;
+  }
+
+  static final Set<LogicalKeyboardKey> _webViewEditingKeys = {
+    LogicalKeyboardKey.keyA,
+    LogicalKeyboardKey.keyC,
+    LogicalKeyboardKey.keyV,
+    LogicalKeyboardKey.keyX,
+    LogicalKeyboardKey.keyZ,
+    LogicalKeyboardKey.keyY,
+    LogicalKeyboardKey.arrowLeft,
+    LogicalKeyboardKey.arrowRight,
+    LogicalKeyboardKey.arrowUp,
+    LogicalKeyboardKey.arrowDown,
+    LogicalKeyboardKey.home,
+    LogicalKeyboardKey.end,
+    LogicalKeyboardKey.backspace,
+    LogicalKeyboardKey.delete,
+  };
+
+  static bool _isAppShortcutKey(LogicalKeyboardKey key, int modifiers) {
+    final isFunctionKey =
+        key.keyId >= LogicalKeyboardKey.f1.keyId &&
+        key.keyId <= LogicalKeyboardKey.f24.keyId;
+    if (isFunctionKey) return true;
+    // Ctrl=1, Alt=4, Meta=8 (Shift alone is plain typing).
+    final isChord = (modifiers & 0xD) != 0;
+    // Modifier keys themselves (e.g. Alt+Shift layout switch) stay with WebKit.
+    return isChord &&
+        !_webViewEditingKeys.contains(key) &&
+        !_isModifierKey(key);
+  }
+
+  static bool _isModifierKey(LogicalKeyboardKey key) {
+    return LogicalKeyboardKey.expandSynonyms({
+      LogicalKeyboardKey.control,
+      LogicalKeyboardKey.shift,
+      LogicalKeyboardKey.alt,
+      LogicalKeyboardKey.meta,
+    }).contains(key);
   }
 
   Widget _buildInner() {

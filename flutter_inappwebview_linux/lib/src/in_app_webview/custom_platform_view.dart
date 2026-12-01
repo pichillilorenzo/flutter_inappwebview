@@ -486,6 +486,9 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
   final _controller = CustomPlatformViewController();
   final _focusNode = FocusNode();
+  // Keep the route chosen on key-down through repeats and key-up, even if a
+  // modifier is released before the shortcut's main key.
+  final _appShortcutKeys = <PhysicalKeyboardKey>{};
 
   StreamSubscription? _cursorSubscription;
   bool _surfaceSizeReportScheduled = false;
@@ -638,6 +641,11 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
       canRequestFocus: true,
       debugLabel: "flutter_inappwebview_linux_custom_platform_view",
       onFocusChange: (focused) {
+        if (!focused) {
+          // Releases may arrive at a different focus node. Do not reuse an
+          // earlier shortcut route when this WebView receives focus again.
+          _appShortcutKeys.clear();
+        }
         // WebKit must know the focus state before input reaches text fields.
         if (_controller.value.isInitialized) {
           _controller._setFocused(focused);
@@ -694,9 +702,23 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     // a non-editing key) and function keys, also let the event continue up
     // the Flutter focus tree, so the host app's shortcuts (e.g. a
     // FocusManager late key handler) still work while the WebView is focused.
-    // Text typing and editing chords (copy/paste/undo/select-all/navigation)
-    // stay consumed by the WebView.
-    if (_isAppShortcutKey(event.logicalKey, modifiers)) {
+    // Escape also continues to the host so it can exit fullscreen entered with
+    // F11. Delivery to WebKit and the host is intentional, not exclusive.
+    // Text typing and editing chords stay consumed by the WebView.
+    final bool isAppShortcut;
+    if (event is KeyDownEvent) {
+      isAppShortcut = _isAppShortcutKey(event, modifiers);
+      if (isAppShortcut) {
+        _appShortcutKeys.add(event.physicalKey);
+      } else {
+        _appShortcutKeys.remove(event.physicalKey);
+      }
+    } else if (event is KeyUpEvent) {
+      isAppShortcut = _appShortcutKeys.remove(event.physicalKey);
+    } else {
+      isAppShortcut = _appShortcutKeys.contains(event.physicalKey);
+    }
+    if (isAppShortcut) {
       return KeyEventResult.ignored;
     }
     return KeyEventResult.handled;
@@ -709,6 +731,10 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     LogicalKeyboardKey.keyX,
     LogicalKeyboardKey.keyZ,
     LogicalKeyboardKey.keyY,
+    LogicalKeyboardKey.insert,
+  };
+
+  static final Set<LogicalKeyboardKey> _webViewNavigationKeys = {
     LogicalKeyboardKey.arrowLeft,
     LogicalKeyboardKey.arrowRight,
     LogicalKeyboardKey.arrowUp,
@@ -719,26 +745,43 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     LogicalKeyboardKey.delete,
   };
 
-  static bool _isAppShortcutKey(LogicalKeyboardKey key, int modifiers) {
-    final isFunctionKey =
-        key.keyId >= LogicalKeyboardKey.f1.keyId &&
-        key.keyId <= LogicalKeyboardKey.f24.keyId;
-    if (isFunctionKey) return true;
-    // Ctrl=1, Alt=4, Meta=8 (Shift alone is plain typing).
-    final isChord = (modifiers & 0xD) != 0;
-    // Modifier keys themselves (e.g. Alt+Shift layout switch) stay with WebKit.
-    return isChord &&
-        !_webViewEditingKeys.contains(key) &&
-        !_isModifierKey(key);
-  }
-
-  static bool _isModifierKey(LogicalKeyboardKey key) {
-    return LogicalKeyboardKey.expandSynonyms({
+  static final Set<LogicalKeyboardKey> _modifierKeys = {
+    ...LogicalKeyboardKey.expandSynonyms({
       LogicalKeyboardKey.control,
       LogicalKeyboardKey.shift,
       LogicalKeyboardKey.alt,
       LogicalKeyboardKey.meta,
-    }).contains(key);
+    }),
+    LogicalKeyboardKey.altGraph,
+  };
+
+  static bool _isAppShortcutKey(KeyEvent event, int modifiers) {
+    final key = event.logicalKey;
+    if (_modifierKeys.contains(key)) return false;
+    final isFunctionKey =
+        key.keyId >= LogicalKeyboardKey.f1.keyId &&
+        key.keyId <= LogicalKeyboardKey.f24.keyId;
+    if (isFunctionKey || key == LogicalKeyboardKey.escape) return true;
+    // Ctrl=1, Alt=4, Meta=8 (Shift alone is plain typing).
+    final isChord = (modifiers & 0xD) != 0;
+    if (!isChord) return false;
+    // AltGr may be reported as its own key or as Ctrl+right-Alt with a
+    // character. Left-Alt chords remain available to application shortcuts.
+    if (HardwareKeyboard.instance.isLogicalKeyPressed(
+          LogicalKeyboardKey.altGraph,
+        ) ||
+        ((modifiers & 0xD) == 0x5 &&
+            HardwareKeyboard.instance.isLogicalKeyPressed(
+              LogicalKeyboardKey.altRight,
+            ) &&
+            (event.character?.isNotEmpty ?? false))) {
+      return false;
+    }
+    if (_webViewNavigationKeys.contains(key)) return false;
+    // Alt+X is an application shortcut; Ctrl/Meta+X is text editing. The
+    // native Linux clipboard path also consumes Ctrl+Alt editing chords.
+    final hasControlOrMeta = (modifiers & 0x9) != 0;
+    return !hasControlOrMeta || !_webViewEditingKeys.contains(key);
   }
 
   Widget _buildInner() {

@@ -49,6 +49,8 @@ jobs:
         run: python3 flutter_inappwebview_windows/tool/test_hidden_texture_trim.py --sanitize
       - name: Test production content scale and pointer mapping with platform doubles
         run: python3 flutter_inappwebview_windows/tool/test_viewport_scale.py --sanitize
+      - name: Test production custom scheme response headers and body assembly
+        run: python3 flutter_inappwebview_windows/tool/test_custom_scheme_response.py --sanitize
 
   test:
     name: Windows checks (texture fallback ${{ matrix.texture_fallback }})

@@ -16,7 +16,9 @@ class CustomSchemeResponse_ {
   ///Content-Type of the data, such as `image/png`.
   String contentType;
 
-  ///Content-Encoding of the data, such as `utf-8`.
+  ///Character encoding of [data], such as `utf-8`.
+  ///This is a charset, not an HTTP content coding. For compressed data,
+  ///set a header such as `Content-Encoding: gzip` in [headers].
   String contentEncoding;
 
   ///HTTP headers sent with the data, such as `Content-Security-Policy`.

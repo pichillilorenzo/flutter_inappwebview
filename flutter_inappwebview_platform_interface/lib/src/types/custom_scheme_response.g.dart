@@ -9,7 +9,9 @@ part of 'custom_scheme_response.dart';
 ///Class representing the response returned by the [PlatformWebViewCreationParams.onLoadResourceWithCustomScheme] event.
 ///It allows to load a specific resource. The resource data must be encoded to `base64`.
 class CustomSchemeResponse {
-  ///Content-Encoding of the data, such as `utf-8`.
+  ///Character encoding of [data], such as `utf-8`.
+  ///This is a charset, not an HTTP content coding. For compressed data,
+  ///set a header such as `Content-Encoding: gzip` in [headers].
   String contentEncoding;
 
   ///Content-Type of the data, such as `image/png`.

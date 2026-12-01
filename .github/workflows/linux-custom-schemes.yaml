@@ -56,8 +56,10 @@ jobs:
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Install the native headless test dependencies
+        id: evidence
         run: |
           set -eu
+          printf 'path=%s\n' "$RUNNER_TEMP/custom-scheme-evidence" >> "$GITHUB_OUTPUT"
           apt-get update -y
           apt-get install -y ca-certificates curl git python3 zstd build-essential clang \
             pkg-config cmake ninja-build libblkid1 libcurl4-openssl-dev libglib2.0-dev \
@@ -96,9 +98,9 @@ jobs:
         with:
           name: custom-scheme-webkit-${{ matrix.arch }}
           path: |
-            ${{ runner.temp }}/custom-scheme-evidence/*.log
-            ${{ runner.temp }}/custom-scheme-evidence/run/manifest.json
-            ${{ runner.temp }}/custom-scheme-evidence/run/*.log
-            ${{ runner.temp }}/custom-scheme-evidence/run/*.stdout
-            ${{ runner.temp }}/custom-scheme-evidence/run/*.stderr
-          if-no-files-found: warn
+            ${{ steps.evidence.outputs.path }}/*.log
+            ${{ steps.evidence.outputs.path }}/run/manifest.json
+            ${{ steps.evidence.outputs.path }}/run/*.log
+            ${{ steps.evidence.outputs.path }}/run/*.stdout
+            ${{ steps.evidence.outputs.path }}/run/*.stderr
+          if-no-files-found: error

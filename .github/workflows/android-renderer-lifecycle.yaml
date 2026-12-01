@@ -36,6 +36,13 @@ jobs:
         with:
           gradle-version: '8.13'
       - run: sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+      - name: Cache Robolectric runtime artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-runtime-${{ runner.os }}-${{ hashFiles('flutter_inappwebview_android/android/build.gradle', 'flutter_inappwebview_android/android/src/test/**/*.java') }}
+          restore-keys: |
+            robolectric-runtime-${{ runner.os }}-
       - name: Compile Android plugin and run lifecycle regressions
         run: |
           gradle -p flutter_inappwebview_android/android \

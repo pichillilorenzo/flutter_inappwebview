@@ -353,6 +353,18 @@ def macos_probe(runner, architecture):
     validate_report(json.loads(output.read_text()), "macos")
 
 
+def install_simulator_probe(runner, udid, bundle):
+    command = ["xcrun", "simctl", "install", udid, str(bundle)]
+    try:
+        runner.run(command)
+    except subprocess.TimeoutExpired:
+        # A freshly booted hosted simulator can stall its first installation.
+        # Keep the timed-out command's evidence and retry only this idempotent
+        # setup step once; installation errors and probe failures still fail.
+        runner.run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=240)
+        runner.run(command)
+
+
 def ios_probe(runner, architecture):
     directory = runner.output / "ios"
     bundle = directory / "AppleActivityProbe.app"
@@ -399,7 +411,7 @@ def ios_probe(runner, architecture):
     try:
         runner.run(["xcrun", "simctl", "boot", udid])
         runner.run(["xcrun", "simctl", "bootstatus", udid, "-b"], timeout=240)
-        runner.run(["xcrun", "simctl", "install", udid, str(bundle)])
+        install_simulator_probe(runner, udid, bundle)
         runner.run(["xcrun", "simctl", "launch", udid, "org.otzaria.appleactivity"])
         container = Path(runner.run(["xcrun", "simctl", "get_app_container", udid,
                                      "org.otzaria.appleactivity", "data"]))

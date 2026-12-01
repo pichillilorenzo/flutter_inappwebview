@@ -1,14 +1,67 @@
 #!/usr/bin/env python3
-"""Source/JSON negative controls only; these do not run Swift or WebKit."""
+"""Portable source/report and runner controls; these do not run Swift or WebKit."""
 
 import copy
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import test_apple_activity_snapshot as activity
+
+
+class SimulatorInstallation(unittest.TestCase):
+    def run_install(self, results):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        runner = activity.Runner(Path(directory.name))
+        command = ["xcrun", "simctl", "install", "owned-device", "/tmp/Probe.app"]
+        return runner, command, patch.object(activity.subprocess, "run", side_effect=results)
+
+    def test_successful_installation_is_not_repeated(self):
+        runner, command, process = self.run_install([
+            subprocess.CompletedProcess([], 0, "installed", ""),
+        ])
+        with process as execute:
+            activity.install_simulator_probe(runner, "owned-device", Path("/tmp/Probe.app"))
+        self.assertEqual(execute.call_count, 1)
+        self.assertEqual(runner.commands[0]["command"], command)
+
+    def test_timeout_rechecks_boot_and_retries_once_with_evidence(self):
+        runner, command, process = self.run_install([
+            subprocess.TimeoutExpired([], 120, output=b"installation stalled"),
+            subprocess.CompletedProcess([], 0, "booted", ""),
+            subprocess.CompletedProcess([], 0, "installed", ""),
+        ])
+        with process:
+            activity.install_simulator_probe(runner, "owned-device", Path("/tmp/Probe.app"))
+        self.assertEqual([entry["command"] for entry in runner.commands], [
+            command, ["xcrun", "simctl", "bootstatus", "owned-device", "-b"], command,
+        ])
+        self.assertEqual(runner.commands[0]["timeoutSeconds"], 120)
+        self.assertIsNone(runner.commands[0]["exit"])
+        self.assertEqual((runner.output / "command-00.log").read_text(), "installation stalled")
+        self.assertEqual(json.loads((runner.output / "commands.json").read_text()), runner.commands)
+
+    def test_repeated_timeout_remains_a_failure(self):
+        runner, _, process = self.run_install([
+            subprocess.TimeoutExpired([], 120),
+            subprocess.CompletedProcess([], 0, "booted", ""),
+            subprocess.TimeoutExpired([], 120),
+        ])
+        with process as execute, self.assertRaises(subprocess.TimeoutExpired):
+            activity.install_simulator_probe(runner, "owned-device", Path("/tmp/Probe.app"))
+        self.assertEqual(execute.call_count, 3)
+
+    def test_installation_error_is_not_retried_or_ignored(self):
+        runner, _, process = self.run_install([
+            subprocess.CompletedProcess([], 1, "", "invalid application"),
+        ])
+        with process as execute, self.assertRaisesRegex(RuntimeError, "invalid application"):
+            activity.install_simulator_probe(runner, "owned-device", Path("/tmp/Probe.app"))
+        self.assertEqual(execute.call_count, 1)
 
 
 def capture_evidence(row, expected=None):

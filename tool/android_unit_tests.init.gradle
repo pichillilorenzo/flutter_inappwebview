@@ -6,6 +6,11 @@ gradle.beforeProject { project ->
         // host app, the test APK inherits the library's legacy API 19 minimum,
         // which cannot merge the current AndroidX dependency manifests.
         project.android.defaultConfig.minSdk = 24
+        // Robolectric resolves SDK jars inside its forked test JVM, separately
+        // from Gradle's Maven repositories. Avoid the repo1 alias's HTTP 429s.
+        project.android.testOptions.unitTests.all {
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        }
         def engineVersion = project.findProperty('flutterEngineVersion')
         if (engineVersion == null) {
             throw new GradleException('Pass -PflutterEngineVersion from the Flutter SDK engine.version')

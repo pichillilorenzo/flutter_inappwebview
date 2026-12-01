@@ -133,8 +133,8 @@ struct wpe_view_backend {
   int width = 800;
   int height = 600;
 };
-constexpr uint32_t wpe_view_activity_state_visible = 1;
-constexpr uint32_t wpe_view_activity_state_in_window = 2;
+[[maybe_unused]] constexpr uint32_t wpe_view_activity_state_visible = 1;
+[[maybe_unused]] constexpr uint32_t wpe_view_activity_state_in_window = 2;
 void wpe_view_backend_add_activity_state(wpe_view_backend* b, uint32_t flag) { b->activity |= flag; }
 void wpe_view_backend_remove_activity_state(wpe_view_backend* b, uint32_t flag) { b->activity &= ~flag; }
 void wpe_view_backend_dispatch_set_size(wpe_view_backend* b, int width, int height) {
@@ -191,6 +191,8 @@ class InAppWebView {
   std::atomic<bool> is_disposing_{false};
   std::shared_ptr<PendingWebKitJavaScriptCalls> pending_java_script_calls_ =
       std::make_shared<PendingWebKitJavaScriptCalls>();
+  // These pixel fixtures do not register a custom scheme owner.
+  std::unique_ptr<int> custom_scheme_router_;
   // Production teardown also clears console subscriptions in combined builds.
   bool has_console_message_listener_ = false;
   bool is_visible_ = true;

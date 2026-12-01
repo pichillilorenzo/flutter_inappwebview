@@ -229,6 +229,8 @@ class InAppWebView {
   std::atomic<bool> is_disposing_{false};
   std::unique_ptr<PendingJavaScriptCalls> pending_java_script_calls_ =
       std::make_unique<PendingJavaScriptCalls>();
+  // These navigation fixtures do not register a custom scheme owner.
+  std::unique_ptr<int> custom_scheme_router_;
 };
 
 #include "post_url_methods_under_test.inc"

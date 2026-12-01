@@ -4,6 +4,7 @@
 #include <flutter_linux/flutter_linux.h>
 
 #include <optional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -25,6 +26,8 @@ class CustomSchemeResponse {
 
   // Content-Encoding of the data, such as "utf-8"
   std::string contentEncoding;
+
+  std::optional<std::map<std::string, std::string>> headers;
 
   CustomSchemeResponse();
   explicit CustomSchemeResponse(FlValue* map);

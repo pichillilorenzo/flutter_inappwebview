@@ -16,13 +16,15 @@ class CustomSchemeResponse_ {
   ///Content-Type of the data, such as `image/png`.
   String contentType;
 
-  ///Content-Encoding of the data, such as `utf-8`.
+  ///Character encoding of [data], such as `utf-8`.
+  ///This is a charset, not an HTTP content coding. For compressed data,
+  ///set a header such as `Content-Encoding: gzip` in [headers].
   String contentEncoding;
 
   ///HTTP headers sent with the data, such as `Content-Security-Policy`.
   ///`Content-Type` is derived from [contentType] unless it is listed here.
   ///
-  ///**NOTE**: used on iOS, macOS and Windows; other platforms ignore it.
+  ///**NOTE**: used on Android 5.0+ (API 21+), iOS, macOS, Windows and Linux; other platforms ignore it.
   Map<String, String>? headers;
 
   CustomSchemeResponse_({

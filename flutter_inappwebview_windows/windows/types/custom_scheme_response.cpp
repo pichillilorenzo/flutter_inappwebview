@@ -1,6 +1,7 @@
 #include "../utils/flutter.h"
 #include "../utils/string.h"
 #include "custom_scheme_response.h"
+#include "custom_scheme_response_headers.h"
 
 #include "../utils/log.h"
 #include <Shlwapi.h>
@@ -61,10 +62,8 @@ namespace flutter_inappwebview_plugin
       wil::com_ptr<ICoreWebView2HttpResponseHeaders> responseHeaders;
       if (SUCCEEDED(webResourceResponse->get_Headers(&responseHeaders))) {
         if (!contentType.empty() && !hasContentTypeHeader) {
-          responseHeaders->AppendHeader(L"Content-Type", utf8_to_wide(contentType).c_str());
-        }
-        if (!contentEncoding.empty()) {
-          responseHeaders->AppendHeader(L"Content-Encoding", utf8_to_wide(contentEncoding).c_str());
+          responseHeaders->AppendHeader(L"Content-Type", utf8_to_wide(
+            CustomSchemeContentType(contentType, contentEncoding)).c_str());
         }
         if (headers.has_value()) {
           for (auto const& [key, value] : headers.value()) {

@@ -9,7 +9,8 @@ CustomSchemeResponse::CustomSchemeResponse()
 
 CustomSchemeResponse::CustomSchemeResponse(FlValue* map)
     : contentType(get_fl_map_value<std::string>(map, "contentType", "application/octet-stream")),
-      contentEncoding(get_fl_map_value<std::string>(map, "contentEncoding", "utf-8")) {
+      contentEncoding(get_fl_map_value<std::string>(map, "contentEncoding", "utf-8")),
+      headers(get_optional_fl_map_value<std::map<std::string, std::string>>(map, "headers")) {
   // Parse data (Uint8List) - needs special handling for byte arrays
   auto data_opt = get_optional_fl_map_value<std::vector<uint8_t>>(map, "data");
   if (data_opt.has_value()) {
@@ -22,6 +23,7 @@ FlValue* CustomSchemeResponse::toFlValue() const {
       {"data", make_fl_value(data)},
       {"contentType", make_fl_value(contentType)},
       {"contentEncoding", make_fl_value(contentEncoding)},
+      {"headers", make_fl_value(headers)},
   });
 }
 

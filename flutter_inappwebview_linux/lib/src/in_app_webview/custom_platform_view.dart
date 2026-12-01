@@ -172,7 +172,10 @@ class CustomFlutterViewControllerValue {
 /// Controls a WebView and provides streams for various change events.
 class CustomPlatformViewController
     extends ValueNotifier<CustomFlutterViewControllerValue> {
-  Completer<void> _creatingCompleter = Completer<void>();
+  final Completer<void> _creatingCompleter = Completer<void>();
+  bool _initializeRequested = false;
+  bool _disposeRequested = false;
+  Future<void>? _disposeFuture;
   int _textureId = 0;
   bool _isDisposed = false;
   Object? _creationError;
@@ -197,9 +200,11 @@ class CustomPlatformViewController
     Function(int id)? onPlatformViewCreated,
     dynamic arguments,
   }) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
+    if (_initializeRequested) return _creatingCompleter.future;
+    _initializeRequested = true;
     try {
       _textureId = (await _pluginChannel.invokeMethod<int>(
         'createInAppWebView',
@@ -223,6 +228,13 @@ class CustomPlatformViewController
         );
       }
       Error.throwWithStackTrace(error, stackTrace);
+    }
+
+    // Native Linux creation is synchronous. A disposed owner still waits for
+    // its reply, then releases the returned view without attaching callbacks.
+    if (_disposeRequested) {
+      _creatingCompleter.complete();
+      return;
     }
 
     _methodChannel = MethodChannel(
@@ -250,14 +262,26 @@ class CustomPlatformViewController
 
     _creatingCompleter.complete();
 
-    onPlatformViewCreated?.call(_textureId);
+    if (!_disposeRequested) onPlatformViewCreated?.call(_textureId);
   }
 
   @override
-  Future<void> dispose() async {
-    await _creatingCompleter.future;
+  Future<void> dispose() {
+    _disposeRequested = true;
     _cursorTimer?.cancel();
+    _cursorTimer = null;
     _pendingCursorPos = null;
+    return _disposeFuture ??= _dispose().then((_) {
+      super.dispose();
+    });
+  }
+
+  Future<void> _dispose() async {
+    if (!_initializeRequested) {
+      _isDisposed = true;
+      _creatingCompleter.complete();
+    }
+    await _creatingCompleter.future;
     if (!_isDisposed) {
       _isDisposed = true;
       await _eventStreamSubscription?.cancel();
@@ -265,12 +289,11 @@ class CustomPlatformViewController
         await _pluginChannel.invokeMethod('dispose', {"id": _textureId});
       }
     }
-    super.dispose();
   }
 
   /// Sets the surface size to the provided [size].
   Future<void> _setSize(Size size, double scaleFactor) async {
-    if (_isDisposed || _creationError != null) {
+    if (_isDisposed || _disposeRequested || _creationError != null) {
       return;
     }
     assert(value.isInitialized);
@@ -283,7 +306,7 @@ class CustomPlatformViewController
 
   /// Sets the texture offset (position within the Flutter window).
   Future<void> _setTextureOffset(Offset offset) async {
-    if (_isDisposed || _creationError != null) {
+    if (_isDisposed || _disposeRequested || _creationError != null) {
       return;
     }
     assert(value.isInitialized);
@@ -301,7 +324,7 @@ class CustomPlatformViewController
 
   /// Moves the virtual cursor to [position].
   Future<void> _setCursorPos(Offset position) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -325,7 +348,7 @@ class CustomPlatformViewController
   // Native input uses the last cursor position; flush before buttons or wheel.
   void _flushCursorPos() {
     final pending = _pendingCursorPos;
-    if (pending == null || _isDisposed) {
+    if (pending == null || _isDisposed || _disposeRequested) {
       return;
     }
     _pendingCursorPos = null;
@@ -341,7 +364,7 @@ class CustomPlatformViewController
     InAppWebViewPointerEventKind kind,
     PointerButton button,
   ) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -359,7 +382,7 @@ class CustomPlatformViewController
     PointerButton button,
     int clickCount,
   ) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -373,7 +396,7 @@ class CustomPlatformViewController
 
   /// Sets the horizontal and vertical scroll delta.
   Future<void> _setScrollDelta(double dx, double dy) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -389,7 +412,7 @@ class CustomPlatformViewController
     int modifiers,
     String? characters,
   ) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -412,7 +435,7 @@ class CustomPlatformViewController
     double y,
     List<Map<String, dynamic>> touchPoints,
   ) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -428,7 +451,7 @@ class CustomPlatformViewController
   /// Sets the focus state of the webview.
   /// This is called when the Flutter widget gains or loses focus.
   Future<void> _setFocused(bool focused) async {
-    if (_isDisposed) {
+    if (_isDisposed || _disposeRequested) {
       return;
     }
     assert(value.isInitialized);
@@ -438,7 +461,7 @@ class CustomPlatformViewController
   /// Rehosts the webview on another window after it moved between windows.
   /// A null [host] means the window cached at plugin registration.
   Future<void> _setHostView(LinuxWebViewHostHandles? host) async {
-    if (_isDisposed || _creationError != null) {
+    if (_isDisposed || _disposeRequested || _creationError != null) {
       return;
     }
     assert(value.isInitialized);

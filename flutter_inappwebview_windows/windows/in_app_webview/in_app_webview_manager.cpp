@@ -368,6 +368,7 @@ namespace flutter_inappwebview_plugin
                 failedLog(webViewController->Close());
               }
               const std::string stage = windowedFailureStage->empty() ? "" : *windowedFailureStage + ", ";
+              inAppWebView.reset();
               fail("Cannot create the InAppWebView instance (" + stage + "HWND fallback after " +
                 fallbackStage + " HRESULT " + getHRErrorString(fallbackHr) + ")! HRESULT " + getHRErrorString(errorCode));
               return;
@@ -416,6 +417,7 @@ namespace flutter_inappwebview_plugin
           handoff.take(hwnd);
           if (cancelled()) return;
           if (!inAppWebView->webView) {
+            inAppWebView.reset();
             fail("Cannot create the InAppWebView surface!");
             return;
           }

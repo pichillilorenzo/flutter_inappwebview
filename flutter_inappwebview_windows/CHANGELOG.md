@@ -3,6 +3,7 @@
 - Keep native bounds, HTML and popup rasterization, and local pointer coordinates aligned under uniform Flutter UI scaling. Follow paint-only scale changes in composition and HWND modes without recreating the WebView; native window positions and overlay cuts continue to use window DPI.
 
 - Match HWND overlay cuts to the hit-tested Flutter subtree, refresh page previews when a persistent partial cover expands to a dialog, and release decoded previews without retaining them in the shared image cache.
+- Cancel pending native WebView creation by request, release abandoned hosts and popup deferrals once, and destroy invalid constructed views before replying with a creation error.
 - Preserve isolated JavaScript worlds when creation fails, complete the request with an error instead of evaluating in the page, and ignore cancelled world-creation replies before installing plugin scripts.
 - Filter console levels before payload formatting and Flutter IPC, batch native delivery, and update console listener gates across rebuilds and keep-alive reuse. Inline publishers stay disabled until a live Dart controller attaches, including delayed keep-alive creation.
 - Keep creation parameters immutable while the retained widget delegate reads the latest widget key during rebuilds.

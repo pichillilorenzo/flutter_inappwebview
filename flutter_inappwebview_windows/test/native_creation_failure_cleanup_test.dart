@@ -30,6 +30,13 @@ void main() {
     expect(
       source,
       contains(
+        'inAppWebView.reset();\n'
+        '              fail("Cannot create the InAppWebView instance ("',
+      ),
+    );
+    expect(
+      source,
+      contains(
         'const std::string stage = failureStage->empty() ? "" : '
         '" (" + *failureStage + ")";\n'
         '          fail("Cannot create the InAppWebView instance" '
@@ -64,6 +71,7 @@ void main() {
       source,
       contains(
         'if (!inAppWebView->webView) {\n'
+        '            inAppWebView.reset();\n'
         '            fail("Cannot create the InAppWebView surface!");\n'
         '            return;',
       ),

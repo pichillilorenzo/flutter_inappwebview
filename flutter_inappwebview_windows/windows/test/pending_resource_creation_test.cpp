@@ -77,10 +77,8 @@ namespace flutter_inappwebview_plugin::test
 
     std::shared_ptr<NewWindowRequestedArgs> popupRequest(PopupArgs* args, PopupDeferral* deferral)
     {
-      wil::com_ptr<ICoreWebView2NewWindowRequestedEventArgs> argsRef;
-      wil::com_ptr<ICoreWebView2Deferral> deferralRef;
-      argsRef.copy_from(args);
-      deferralRef.copy_from(deferral);
+      wil::com_ptr<ICoreWebView2NewWindowRequestedEventArgs> argsRef(args);
+      wil::com_ptr<ICoreWebView2Deferral> deferralRef(deferral);
       return std::make_shared<NewWindowRequestedArgs>(std::move(argsRef), std::move(deferralRef));
     }
   }

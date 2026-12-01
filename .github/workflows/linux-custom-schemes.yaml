@@ -83,7 +83,7 @@ jobs:
             wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-headless-2.0 wpe-1.0
           test "$(pkg-config --modversion wpe-webkit-2.0)" = 2.48.7
           cp "$WPE_SDK/VERSIONS" "$RUNNER_TEMP/custom-scheme-evidence/sdk-versions.log"
-          git rev-parse HEAD > "$RUNNER_TEMP/custom-scheme-evidence/source.log"
+          git -c safe.directory="$GITHUB_WORKSPACE" rev-parse HEAD > "$RUNNER_TEMP/custom-scheme-evidence/source.log"
       - name: Test modules, relative fetch, CSP and WebView ownership
         run: |
           set -eu

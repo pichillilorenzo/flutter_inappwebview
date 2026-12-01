@@ -10,14 +10,36 @@ void main() {
     final source = _readNativeSource(
       'windows/in_app_webview/in_app_webview_manager.cpp',
     );
-
+    final ownership = source.substring(
+      source.indexOf('const auto creation = std::make_shared<PendingCreation>'),
+      source.indexOf('creation->result = std::move(result_);'),
+    );
+    expect(ownership, contains('pendingWebViewHosts_.erase(host);'));
+    expect(ownership, contains('DestroyWindow(host);'));
+    final failure = source.substring(
+      source.indexOf('const auto fail ='),
+      source.indexOf('const auto createHost ='),
+    );
+    expect(failure, contains('pendingCreations_.erase(creation);'));
+    expect(failure, contains('creation->host.complete();'));
+    expect(failure, contains('reply->Error("0", message);'));
+    expect(
+      failure.indexOf('creation->host.complete();'),
+      lessThan(failure.indexOf('reply->Error("0", message);')),
+    );
     expect(
       source,
       contains(
-        'DestroyWindow(hwnd);\n'
-        '          const std::string stage = failureStage->empty() ? "" : '
+        'inAppWebView.reset();\n'
+        '              fail("Cannot create the InAppWebView instance ("',
+      ),
+    );
+    expect(
+      source,
+      contains(
+        'const std::string stage = failureStage->empty() ? "" : '
         '" (" + *failureStage + ")";\n'
-        '          result_->Error("0", "Cannot create the InAppWebView instance" '
+        '          fail("Cannot create the InAppWebView instance" '
         '+ stage + "! HRESULT " + getHRErrorString(errorCode));',
       ),
     );
@@ -45,11 +67,13 @@ void main() {
       'windows/in_app_webview/in_app_webview_manager.cpp',
     );
 
-    expect(source, contains('if (!inAppWebView->webView) {'));
     expect(
       source,
       contains(
-        'result_->Error("0", "Cannot create the InAppWebView surface!")',
+        'if (!inAppWebView->webView) {\n'
+        '            inAppWebView.reset();\n'
+        '            fail("Cannot create the InAppWebView surface!");\n'
+        '            return;',
       ),
     );
   });

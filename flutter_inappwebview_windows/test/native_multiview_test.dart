@@ -22,9 +22,12 @@ void main() {
   });
 
   test('keep-alive reuse moves the existing host instead of a new one', () {
+    final start = manager.indexOf(
+      'if (keepAliveId.has_value() && map_contains(',
+    );
     final keepAlive = manager.substring(
-      manager.indexOf('if (keepAliveId.has_value() && map_contains('),
-      manager.indexOf('const auto hwnd = createHostWindow(flutterViewHwnd);'),
+      start,
+      manager.indexOf('const auto creation =', start),
     );
     expect(keepAlive, contains('webView->reparent(flutterViewHwnd)'));
     expect(keepAlive, isNot(contains('CreateWindowEx')));
@@ -113,12 +116,23 @@ void main() {
     final start = manager.indexOf('if (FAILED(captureHr))');
     final end = manager.indexOf('finish(std::move(inAppWebView)', start);
     final fallback = manager.substring(start, end);
+    expect(fallback, contains('const auto parent = GetParent(hwnd);'));
+    expect(fallback, contains('inAppWebView.reset();'));
+    expect(
+      fallback.indexOf('GetParent(hwnd)'),
+      lessThan(fallback.indexOf('inAppWebView.reset()')),
+    );
     expect(
       fallback,
       contains(
-        'const auto parent = GetParent(hwnd);\n            pendingWebViewHosts_.erase(hwnd);\n            inAppWebView.reset();\n            createInWindow(createHostWindow(parent), captureStage, captureHr);',
+        'if (!cancelled()) {\n              createInWindow(createHost(parent), captureStage, captureHr);',
       ),
     );
+    final createHost = manager.substring(
+      manager.indexOf('const auto createHost ='),
+      manager.indexOf('const auto hwnd = createHost(flutterViewHwnd);'),
+    );
+    expect(createHost, contains('creation->host.attach(host)'));
     expect(manager, contains('if (hwnd) pendingWebViewHosts_.insert(hwnd);'));
     final finish = manager.substring(
       manager.indexOf('const auto finish ='),
@@ -130,7 +144,8 @@ void main() {
         'GetParent(hostWindow) == parkingWindow_ || isTopLevelMinimized(hostWindow)',
       ),
     );
-    expect(finish, contains('pendingWebViewHosts_.erase(hostWindow)'));
+    expect(manager, contains('creation->host.take(hostWindow)'));
+    expect(manager, contains('pendingWebViewHosts_.erase(hostWindow)'));
     expect(finish, contains('flutterViewResolver()'));
   });
 }

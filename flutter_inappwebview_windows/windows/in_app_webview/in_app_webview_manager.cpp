@@ -2,6 +2,7 @@
 #include <commctrl.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <algorithm>
 #include <cassert>
 #include <shlobj.h>
 #include <windows.foundation.h>
@@ -67,6 +68,15 @@ namespace flutter_inappwebview_plugin
     if (string_equals(methodName, "createInAppWebView")) {
       createInAppWebView(arguments, std::move(result));
     }
+    else if (string_equals(methodName, "cancelInAppWebViewCreation")) {
+      const auto alive = alive_.weak();
+      const auto requestId = arguments
+        ? get_optional_fl_map_value<std::string>(*arguments, "creationRequestId") : std::nullopt;
+      const bool cancelled = requestId && cancelPendingCreation(*requestId);
+      if (!alive.expired()) {
+        result->Success(flutter::EncodableValue(cancelled));
+      }
+    }
     else if (string_equals(methodName, "dispose")) {
       auto id = get_fl_map_value<int64_t>(*arguments, "id");
       if (map_contains(webViews, (uint64_t)id)) {
@@ -116,21 +126,48 @@ namespace flutter_inappwebview_plugin
   HWND InAppWebViewManager::createHostWindow(const HWND parent)
   {
     if (!IsWindow(parent)) return nullptr;
+    const auto alive = alive_.weak();
     RECT bounds = {};
     GetClientRect(parent, &bounds);
     const DWORD windowStyle = WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
     const auto hwnd = CreateWindowEx(0, windowClass_.lpszClassName, L"", windowStyle, 0,
       0, bounds.right - bounds.left, bounds.bottom - bounds.top, parent,
       nullptr, windowClass_.hInstance, nullptr);
+    if (alive.expired()) {
+      if (hwnd) DestroyWindow(hwnd);
+      return nullptr;
+    }
     if (hwnd) pendingWebViewHosts_.insert(hwnd);
     return hwnd;
+  }
+
+  bool InAppWebViewManager::cancelPendingCreation(const std::string& requestId)
+  {
+    const auto it = std::find_if(pendingCreations_.begin(), pendingCreations_.end(),
+      [&requestId](const auto& creation) { return creation->requestId == requestId; });
+    if (it == pendingCreations_.end() || !(*it)->host.pending()) {
+      return false;
+    }
+    const auto alive = alive_.weak();
+    const auto creation = *it;
+    pendingCreations_.erase(it);
+    auto result = std::move(creation->result);
+    auto windowRequest = std::move(creation->windowRequest);
+    const bool cancelled = creation->host.cancel();
+    if (windowRequest) {
+      windowRequest->complete();
+    }
+    if (!alive.expired() && result) {
+      result->Error("WEBVIEW_CREATION_CANCELLED", "InAppWebView creation was cancelled.");
+    }
+    return cancelled;
   }
 
   void InAppWebViewManager::createInAppWebView(const flutter::EncodableMap* arguments, std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result)
   {
     auto result_ = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
 
-    if (!plugin) {
+    if (!plugin || alive_.expired()) {
       result_->Error("0", "Cannot create the InAppWebView instance!");
       return;
     }
@@ -144,6 +181,12 @@ namespace flutter_inappwebview_plugin
     auto webViewEnvironmentId = get_optional_fl_map_value<std::string>(*arguments, "webViewEnvironmentId");
     auto keepAliveId = get_optional_fl_map_value<std::string>(*arguments, "keepAliveId");
     auto windowId = get_optional_fl_map_value<int64_t>(*arguments, "windowId");
+    const auto requestId = get_optional_fl_map_value<std::string>(*arguments, "creationRequestId");
+    if (requestId && std::any_of(pendingCreations_.begin(), pendingCreations_.end(),
+      [&requestId](const auto& creation) { return creation->requestId == requestId; })) {
+      result_->Error("0", "An InAppWebView creation already uses this request ID.");
+      return;
+    }
 
     const auto flutterViewId = get_optional_fl_map_value<int64_t>(*arguments, "flutterViewId");
     const auto flutterViewHwnd = ResolveFlutterViewHwnd(plugin->registrar, flutterViewId);
@@ -172,9 +215,38 @@ namespace flutter_inappwebview_plugin
       return;
     }
 
-    const auto hwnd = createHostWindow(flutterViewHwnd);
+    const auto alive = alive_.weak();
+    const auto creation = std::make_shared<PendingCreation>([this, alive](HWND host) {
+      if (!alive.expired()) {
+        pendingWebViewHosts_.erase(host);
+        DestroyWindow(host);
+      }
+    });
+    creation->result = std::move(result_);
+    creation->requestId = requestId;
+    if (windowId && map_contains(windowWebViews, *windowId)) {
+      creation->windowRequest = std::move(windowWebViews.at(*windowId));
+      windowWebViews.erase(*windowId);
+    }
+    pendingCreations_.insert(creation);
+    const auto cancelled = [alive, creation]() { return alive.expired() || !creation->host.pending(); };
+    const auto fail = [this, alive, creation, cancelled](const std::string& message) {
+      if (cancelled()) return;
+      pendingCreations_.erase(creation);
+      auto reply = std::move(creation->result);
+      auto windowRequest = std::move(creation->windowRequest);
+      creation->host.complete();
+      if (windowRequest) windowRequest->complete();
+      if (!alive.expired() && reply) reply->Error("0", message);
+    };
+    const auto createHost = [this, creation, cancelled](HWND parent) -> HWND {
+      if (cancelled()) return nullptr;
+      const auto host = createHostWindow(parent);
+      return creation->host.attach(host) ? host : nullptr;
+    };
+    const auto hwnd = createHost(flutterViewHwnd);
     if (!hwnd) {
-      result_->Error("0", "Cannot create the InAppWebView host window!");
+      fail("Cannot create the InAppWebView host window!");
       return;
     }
 
@@ -197,8 +269,18 @@ namespace flutter_inappwebview_plugin
     const auto finish = [=](std::unique_ptr<InAppWebView> inAppWebView, const HWND hostWindow,
       const std::string& fallbackStage, const HRESULT fallbackHr)
       {
+        if (cancelled()) return;
+        pendingCreations_.erase(creation);
+        auto reply = std::move(creation->result);
+        auto windowRequest = std::move(creation->windowRequest);
+        PendingResourceCreation<std::shared_ptr<NewWindowRequestedArgs>> windowRequestCleanup(
+          [](const auto& request) { request->complete(); });
+        windowRequestCleanup.attach(windowRequest);
+        // Commit before calls into COM: a later dispose uses the completed ID.
+        creation->host.complete();
         inAppWebView->setHostWindowMinimized(
           GetParent(hostWindow) == parkingWindow_ || isTopLevelMinimized(hostWindow));
+        if (alive.expired()) return;
         std::optional<std::shared_ptr<URLRequest>> urlRequest = urlRequestMap.has_value() ? std::make_shared<URLRequest>(urlRequestMap.value()) : std::optional<std::shared_ptr<URLRequest>>{};
         if (urlRequest.has_value()) {
           inAppWebView->loadUrl(urlRequest.value());
@@ -210,13 +292,11 @@ namespace flutter_inappwebview_plugin
           inAppWebView->loadData(get_fl_map_value<std::string>(initialDataMap.value(), "data"));
         }
 
-        if (windowId.has_value() && map_contains(windowWebViews, windowId.value())) {
-          auto windowWebViewArgs = windowWebViews.at(windowId.value()).get();
-          windowWebViewArgs->args->put_NewWindow(inAppWebView->webView.get());
-          windowWebViewArgs->args->put_Handled(TRUE);
-          windowWebViewArgs->deferral->Complete();
-          windowWebViews.erase(windowId.value());
+        if (alive.expired()) return;
+        if (windowRequest) {
+          windowRequest->complete(inAppWebView->webView.get());
         }
+        if (alive.expired()) return;
 
         const bool hostedInWindow = inAppWebView->isHostedInWindow();
         auto customPlatformView = std::make_unique<CustomPlatformView>(plugin->registrar->messenger(),
@@ -227,26 +307,30 @@ namespace flutter_inappwebview_plugin
           flutterViewResolver());
 
         auto textureId = customPlatformView->texture_id();
+        if (alive.expired()) return;
 
         if (keepAliveId.has_value()) {
           customPlatformView->view->initChannel(keepAliveId.value(), std::nullopt);
+          if (alive.expired()) return;
           keepAliveWebViews.insert({ keepAliveId.value(), std::move(customPlatformView) });
         }
         else {
           customPlatformView->view->initChannel(textureId, std::nullopt);
+          if (alive.expired()) return;
           webViews.insert({ textureId, std::move(customPlatformView) });
         }
-        pendingWebViewHosts_.erase(hostWindow);
-        result_->Success(creationResult(textureId, hostedInWindow, fallbackStage, fallbackHr));
+        if (!alive.expired() && reply) {
+          reply->Success(creationResult(textureId, hostedInWindow, fallbackStage, fallbackHr));
+        }
       };
 
     // HWND mode: a regular windowed controller renders into |hostWindow|.
-    const auto createInWindow = [=, alive = alive_.weak()](const HWND hostWindow,
+    const auto createInWindow = [=](const HWND hostWindow,
       const std::string& fallbackStage, const HRESULT fallbackHr)
       {
+        if (cancelled()) return;
         if (!IsWindow(hostWindow)) {
-          pendingWebViewHosts_.erase(hostWindow);
-          result_->Error("0", "Cannot create the InAppWebView host window!");
+          fail("Cannot create the InAppWebView host window!");
           return;
         }
         auto windowedFailureStage = std::make_shared<std::string>();
@@ -256,7 +340,7 @@ namespace flutter_inappwebview_plugin
             wil::com_ptr<ICoreWebView2Controller> webViewController,
             wil::com_ptr<ICoreWebView2CompositionController>)
           {
-            if (alive.expired()) {
+            if (cancelled()) {
               if (webViewController) {
                 failedLog(webViewController->Close());
               }
@@ -264,28 +348,34 @@ namespace flutter_inappwebview_plugin
             }
             std::unique_ptr<InAppWebView> inAppWebView;
             if (plugin && webViewEnv && webViewController && IsWindow(hostWindow)) {
+              const auto ownedHost = creation->host.take(hostWindow);
+              if (!ownedHost) {
+                failedLog(webViewController->Close());
+                return;
+              }
+              pendingWebViewHosts_.erase(hostWindow);
+              PendingResourceCreation<HWND> handoff([](HWND host) { DestroyWindow(host); });
+              handoff.attach(ownedHost);
               inAppWebView = std::make_unique<InAppWebView>(plugin, creationParams(), hostWindow,
                 std::move(webViewEnv), std::move(webViewController), nullptr,
                 GetParent(hostWindow) == parkingWindow_ || isTopLevelMinimized(hostWindow));
               inAppWebView->setHostWindow(hostWindow);
+              handoff.take(hostWindow);
             }
+            if (cancelled()) return;
             if (!inAppWebView || !inAppWebView->webView) {
-              pendingWebViewHosts_.erase(hostWindow);
-              // A constructed view owns |hostWindow| and destroys it itself.
-              if (!inAppWebView) {
-                if (webViewController) {
-                  failedLog(webViewController->Close());
-                }
-                DestroyWindow(hostWindow);
+              if (webViewController) {
+                failedLog(webViewController->Close());
               }
               const std::string stage = windowedFailureStage->empty() ? "" : *windowedFailureStage + ", ";
-              result_->Error("0", "Cannot create the InAppWebView instance (" + stage + "HWND fallback after " +
+              inAppWebView.reset();
+              fail("Cannot create the InAppWebView instance (" + stage + "HWND fallback after " +
                 fallbackStage + " HRESULT " + getHRErrorString(fallbackHr) + ")! HRESULT " + getHRErrorString(errorCode));
               return;
             }
             finish(std::move(inAppWebView), hostWindow, fallbackStage, fallbackHr);
           },
-          windowedFailureStage);
+          windowedFailureStage, cancelled);
       };
 
     if (isHwndModeForced()) {
@@ -300,27 +390,35 @@ namespace flutter_inappwebview_plugin
     auto failureStage = std::make_shared<std::string>();
 
     InAppWebView::createInAppWebViewEnv(hwnd, true, environment(), initialSettings,
-      [=, alive = alive_.weak()](HRESULT errorCode,
+      [=](HRESULT errorCode,
         wil::com_ptr<ICoreWebView2Environment> webViewEnv,
         wil::com_ptr<ICoreWebView2Controller> webViewController,
         wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)
       {
-        if (alive.expired()) {
-          // The engine was torn down while WebView2 was still creating the
-          // controller: this object, the registrar and result_ are all gone.
+        if (cancelled()) {
           if (webViewController) {
             failedLog(webViewController->Close());
           }
           return;
         }
         if (plugin && webViewEnv && webViewController && webViewCompositionController && IsWindow(hwnd)) {
+          const auto ownedHost = creation->host.take(hwnd);
+          if (!ownedHost) {
+            failedLog(webViewController->Close());
+            return;
+          }
+          pendingWebViewHosts_.erase(hwnd);
+          PendingResourceCreation<HWND> handoff([](HWND host) { DestroyWindow(host); });
+          handoff.attach(ownedHost);
           auto inAppWebView = std::make_unique<InAppWebView>(plugin, creationParams(), hwnd,
             std::move(webViewEnv), std::move(webViewController),
             std::move(webViewCompositionController),
             GetParent(hwnd) == parkingWindow_ || isTopLevelMinimized(hwnd));
+          handoff.take(hwnd);
+          if (cancelled()) return;
           if (!inAppWebView->webView) {
-            pendingWebViewHosts_.erase(hwnd);
-            result_->Error("0", "Cannot create the InAppWebView surface!");
+            inAppWebView.reset();
+            fail("Cannot create the InAppWebView surface!");
             return;
           }
 
@@ -328,30 +426,33 @@ namespace flutter_inappwebview_plugin
           const HRESULT captureHr = inAppWebView->surface()
             ? TextureBridge::ProbeCapture(graphics_context(), inAppWebView->surface(), &captureStage)
             : E_FAIL;
+          if (cancelled()) return;
           if (FAILED(captureHr)) {
             // A source view may have closed while creation was pending.
             const auto parent = GetParent(hwnd);
-            pendingWebViewHosts_.erase(hwnd);
             inAppWebView.reset();
-            createInWindow(createHostWindow(parent), captureStage, captureHr);
+            if (!cancelled()) {
+              createInWindow(createHost(parent), captureStage, captureHr);
+            }
             return;
           }
           finish(std::move(inAppWebView), hwnd, "", S_OK);
         }
         else if (plugin && failureStage->find("CompositionController") != std::string::npos) {
-          createInWindow(hwnd, *failureStage, errorCode);
-        }
-        else {
-          pendingWebViewHosts_.erase(hwnd);
           if (webViewController) {
             failedLog(webViewController->Close());
           }
-          DestroyWindow(hwnd);
+          createInWindow(hwnd, *failureStage, errorCode);
+        }
+        else {
+          if (webViewController) {
+            failedLog(webViewController->Close());
+          }
           const std::string stage = failureStage->empty() ? "" : " (" + *failureStage + ")";
-          result_->Error("0", "Cannot create the InAppWebView instance" + stage + "! HRESULT " + getHRErrorString(errorCode));
+          fail("Cannot create the InAppWebView instance" + stage + "! HRESULT " + getHRErrorString(errorCode));
         }
       },
-      failureStage
+      failureStage, cancelled
     );
   }
 
@@ -615,13 +716,24 @@ namespace flutter_inappwebview_plugin
   {
     debugLog("dealloc InAppWebViewManager");
     alive_.expire();
+    const auto pendingCreations = std::move(pendingCreations_);
+    for (const auto& creation : pendingCreations) {
+      creation->host.cancel();
+      creation->result.reset();
+    }
     for (const auto host : pendingWebViewHosts_) {
       DestroyWindow(host);
     }
     pendingWebViewHosts_.clear();
     webViews.clear();
     keepAliveWebViews.clear();
-    windowWebViews.clear();
+    for (const auto& creation : pendingCreations) {
+      if (creation->windowRequest) creation->windowRequest->complete();
+    }
+    const auto windowRequests = std::move(windowWebViews);
+    for (const auto& [id, request] : windowRequests) {
+      request->complete();
+    }
     for (const auto flutterViewHwnd : watchedFlutterViews_) {
       RemoveWindowSubclass(flutterViewHwnd, &InAppWebViewManager::FlutterViewSubclassProc, kFlutterViewSubclassId);
     }

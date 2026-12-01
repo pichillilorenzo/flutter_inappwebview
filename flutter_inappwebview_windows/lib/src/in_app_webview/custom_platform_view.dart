@@ -12,6 +12,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_inappwebview_platform_interface/flutter_inappwebview_platform_interface.dart'
+    show IdGenerator;
 
 import '../platform_util.dart';
 import '_static_channel.dart';
@@ -126,8 +128,7 @@ class CustomFlutterViewControllerValue {
 }
 
 /// The URL a creation request was going to load, read back from its creation
-/// params. It is the only identifier both sides share before the webview
-/// exists, so it is what lets a host match a failure to its own request.
+/// params. Hosts use it to match a failure to the content they requested.
 String? _requestedUrlOf(dynamic arguments) {
   if (arguments is! Map) return null;
   final urlRequest = arguments['initialUrlRequest'];
@@ -143,6 +144,7 @@ String? _requestedUrlOf(dynamic arguments) {
 class CustomPlatformViewController
     extends ValueNotifier<CustomFlutterViewControllerValue> {
   final Completer<void> _creatingCompleter = Completer<void>();
+  final String _creationRequestId = IdGenerator.generate();
   bool _initializeRequested = false;
   Future<void>? _disposeFuture;
   int _textureId = 0;
@@ -186,14 +188,14 @@ class CustomPlatformViewController
     }
     if (_initializeRequested) return _creatingCompleter.future;
     _initializeRequested = true;
-    if (flutterViewId != null && arguments is Map) {
-      arguments = <dynamic, dynamic>{
-        ...arguments,
-        'flutterViewId': flutterViewId,
-      };
-    }
     late final WindowsWebViewCreationResult created;
     try {
+      final suppliedArguments = arguments as Map?;
+      arguments = <dynamic, dynamic>{
+        ...?suppliedArguments,
+        'creationRequestId': _creationRequestId,
+        'flutterViewId': ?flutterViewId,
+      };
       created = WindowsWebViewCreationResult.fromNative(
         await _pluginChannel.invokeMethod<Object?>(
           'createInAppWebView',
@@ -203,7 +205,7 @@ class CustomPlatformViewController
       _textureId = created.id;
       _renderMode = created.renderMode;
       final fallbackStage = created.fallbackStage;
-      if (fallbackStage != null) {
+      if (fallbackStage != null && !_disposeRequested) {
         WindowsWebViewHwndFallbacks.report(
           WindowsWebViewHwndFallback(
             stage: fallbackStage,
@@ -219,6 +221,11 @@ class CustomPlatformViewController
       if (!_creatingCompleter.isCompleted) {
         _creatingCompleter.complete();
       }
+      if (_disposeRequested &&
+          error is PlatformException &&
+          error.code == 'WEBVIEW_CREATION_CANCELLED') {
+        return;
+      }
       final failure = WindowsWebViewCreationFailure(
         error,
         stackTrace,
@@ -227,6 +234,11 @@ class CustomPlatformViewController
       );
       WindowsWebViewCreationFailures.reportFailure(failure);
       rethrow;
+    }
+
+    if (_isDisposed) {
+      await _pluginChannel.invokeMethod('dispose', {'id': _textureId});
+      return;
     }
 
     _methodChannel = MethodChannel(
@@ -270,12 +282,29 @@ class CustomPlatformViewController
   }
 
   Future<void> _dispose() async {
+    _cursorTimer?.cancel();
     if (!_initializeRequested) {
       _isDisposed = true;
       _creatingCompleter.complete();
+    } else if (!_creatingCompleter.isCompleted && !_isDisposed) {
+      var cancelled = false;
+      try {
+        cancelled =
+            await _pluginChannel.invokeMethod<bool>(
+              'cancelInAppWebViewCreation',
+              {'creationRequestId': _creationRequestId},
+            ) ==
+            true;
+      } on MissingPluginException {
+        // An older native plugin must finish creation before its view is disposed.
+      }
+      if (cancelled) {
+        _isDisposed = true;
+        if (!_creatingCompleter.isCompleted) _creatingCompleter.complete();
+        return;
+      }
     }
     await _creatingCompleter.future;
-    _cursorTimer?.cancel();
     if (!_isDisposed) {
       if (_renderMode == WindowsWebViewRenderMode.hwnd) {
         await _setHostWindowHidden(true);

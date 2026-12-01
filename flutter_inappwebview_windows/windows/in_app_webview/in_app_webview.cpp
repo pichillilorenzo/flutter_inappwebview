@@ -104,15 +104,22 @@ namespace flutter_inappwebview_plugin
     wil::com_ptr<ICoreWebView2Environment> webViewEnv,
     wil::com_ptr<ICoreWebView2Controller> webViewController,
     wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)> completionHandler,
-    std::shared_ptr<std::string> failureStage)
+    std::shared_ptr<std::string> failureStage, std::function<bool()> cancellationRequested)
   {
     auto completion = std::make_shared<OneShotCallback<decltype(completionHandler)>>(std::move(completionHandler));
     auto fail = [completion, failureStage](const char* stage, HRESULT hr)
       {
         completion->invokeWithFailureStage(failureStage, stage, hr, nullptr, nullptr, nullptr);
       };
-    auto callback = [parentWindow, willBeSurface, completion, initialSettings, fail](HRESULT result, wil::com_ptr<ICoreWebView2Environment> env) -> HRESULT
+    const auto cancelled = [cancellationRequested]() {
+      return cancellationRequested && cancellationRequested();
+    };
+    auto callback = [parentWindow, willBeSurface, completion, initialSettings, fail, cancelled](HRESULT result, wil::com_ptr<ICoreWebView2Environment> env) -> HRESULT
       {
+        if (cancelled()) {
+          fail("creation cancelled", HRESULT_FROM_WIN32(ERROR_CANCELLED));
+          return S_OK;
+        }
         if (failedAndLog(result) || !env) {
           fail("CreateCoreWebView2EnvironmentWithOptions callback", FAILED(result) ? result : E_FAIL);
           return E_FAIL;
@@ -129,13 +136,25 @@ namespace flutter_inappwebview_plugin
           options = nullptr;
           failedLog(env->QueryInterface(IID_PPV_ARGS(&webViewEnv3)));
         }
+        if (cancelled()) {
+          fail("creation cancelled", HRESULT_FROM_WIN32(ERROR_CANCELLED));
+          return S_OK;
+        }
         if (willBeSurface && (webViewEnv10 || webViewEnv3)) {
           const bool usingOptions = webViewEnv10 && options;
           auto compositionCallback = Callback<ICoreWebView2CreateCoreWebView2CompositionControllerCompletedHandler>(
-            [completion, fail, env, usingOptions](HRESULT result, wil::com_ptr<ICoreWebView2CompositionController> compositionController) -> HRESULT
+            [completion, fail, env, usingOptions, cancelled](HRESULT result, wil::com_ptr<ICoreWebView2CompositionController> compositionController) -> HRESULT
             {
               wil::com_ptr<ICoreWebView2Controller3> webViewController = compositionController.try_query<ICoreWebView2Controller3>();
 
+              if (cancelled()) {
+                const auto controller = compositionController.try_query<ICoreWebView2Controller>();
+                if (controller) {
+                  failedLog(controller->Close());
+                }
+                fail("creation cancelled", HRESULT_FROM_WIN32(ERROR_CANCELLED));
+                return S_OK;
+              }
               if (failedAndLog(result) || !webViewController) {
                 fail(usingOptions ? "CreateCoreWebView2CompositionControllerWithOptions callback" : "CreateCoreWebView2CompositionController callback", FAILED(result) ? result : E_FAIL);
                 return E_FAIL;
@@ -163,8 +182,15 @@ namespace flutter_inappwebview_plugin
         else {
           const bool usingOptions = webViewEnv10 && options;
           auto controllerCallback = Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>(
-            [completion, fail, env, usingOptions](HRESULT result, wil::com_ptr<ICoreWebView2Controller> controller) -> HRESULT
+            [completion, fail, env, usingOptions, cancelled](HRESULT result, wil::com_ptr<ICoreWebView2Controller> controller) -> HRESULT
             {
+              if (cancelled()) {
+                if (controller) {
+                  failedLog(controller->Close());
+                }
+                fail("creation cancelled", HRESULT_FROM_WIN32(ERROR_CANCELLED));
+                return S_OK;
+              }
               if (failedAndLog(result) || !controller) {
                 fail(usingOptions ? "CreateCoreWebView2ControllerWithOptions callback" : "CreateCoreWebView2Controller callback", FAILED(result) ? result : E_FAIL);
                 return E_FAIL;
@@ -183,6 +209,10 @@ namespace flutter_inappwebview_plugin
         return S_OK;
       };
 
+    if (cancelled()) {
+      fail("creation cancelled", HRESULT_FROM_WIN32(ERROR_CANCELLED));
+      return;
+    }
     HRESULT hr;
     if (webViewEnvironment && webViewEnvironment->getEnvironment()) {
       hr = callback(S_OK, webViewEnvironment->getEnvironment());
@@ -758,8 +788,8 @@ namespace flutter_inappwebview_plugin
           if (channelDelegate && plugin && plugin->inAppWebViewManager && succeededOrLog(args->GetDeferral(&deferral))) {
             plugin->inAppWebViewManager->windowAutoincrementId++;
             int64_t windowId = plugin->inAppWebViewManager->windowAutoincrementId;
-            auto newWindowRequestedArgs = std::make_unique<NewWindowRequestedArgs>(args, deferral);
-            plugin->inAppWebViewManager->windowWebViews.insert({ windowId, std::move(newWindowRequestedArgs) });
+            auto newWindowRequestedArgs = std::make_shared<NewWindowRequestedArgs>(args, deferral);
+            plugin->inAppWebViewManager->windowWebViews.insert({ windowId, newWindowRequestedArgs });
 
             wil::unique_cotaskmem_string uri = nullptr;
             std::optional<std::string> url = SUCCEEDED(args->get_Uri(&uri)) ? wide_to_utf8(uri.get()) : std::optional<std::string>{};
@@ -786,25 +816,25 @@ namespace flutter_inappwebview_plugin
             auto callback = std::make_unique<WebViewChannelDelegate::CreateWindowCallback>();
             callback->owner = aliveToken();
             auto* inAppWebViewManager = plugin ? plugin->inAppWebViewManager.get() : nullptr;
-            callback->onOwnerGone = [inAppWebViewManager, windowId, deferral]()
+            const auto managerAlive = inAppWebViewManager->aliveToken();
+            callback->onOwnerGone = [inAppWebViewManager, managerAlive, windowId, newWindowRequestedArgs]()
               {
-                if (inAppWebViewManager && map_contains(inAppWebViewManager->windowWebViews, windowId)) {
+                if (!managerAlive.expired()) {
                   inAppWebViewManager->windowWebViews.erase(windowId);
                 }
-                if (deferral) {
-                  failedLog(deferral->Complete());
-                }
+                newWindowRequestedArgs->complete();
               };
-            auto defaultBehaviour = [this, windowId, urlRequest, deferral, args](const std::optional<const bool> handledByClient)
+            auto defaultBehaviour = [this, owner = aliveToken(), inAppWebViewManager, managerAlive,
+              windowId, urlRequest, newWindowRequestedArgs](const std::optional<const bool> handledByClient)
               {
-                if (plugin && plugin->inAppWebViewManager && map_contains(plugin->inAppWebViewManager->windowWebViews, windowId)) {
-                  plugin->inAppWebViewManager->windowWebViews.erase(windowId);
+                if (!managerAlive.expired()) {
+                  inAppWebViewManager->windowWebViews.erase(windowId);
                 }
-                loadUrl(urlRequest);
-                failedLog(args->put_Handled(TRUE));
-                failedLog(deferral->Complete());
+                if (newWindowRequestedArgs->complete() && !owner.expired()) {
+                  loadUrl(urlRequest);
+                }
               };
-            callback->nonNullSuccess = [this, deferral, args](const bool handledByClient)
+            callback->nonNullSuccess = [](const bool handledByClient)
               {
                 return !handledByClient;
               };

@@ -88,6 +88,8 @@ class UserContentController;
 class WebMessageChannel;
 class WebMessageListener;
 class WebViewChannelDelegate;
+class CustomSchemeRequestRouter;
+class PendingCustomSchemeRequest;
 
 struct InAppWebViewCreationParams {
   bool hasConsoleMessageListener = true;
@@ -893,8 +895,9 @@ class InAppWebView : public TextureWebViewApi {
   void dispatchPlatformReady();
 
   // === Custom Scheme Handler ===
+  std::unique_ptr<CustomSchemeRequestRouter> custom_scheme_router_;
   void RegisterCustomSchemes();
-  static void OnCustomSchemeRequest(WebKitURISchemeRequest* request, gpointer user_data);
+  void OnCustomSchemeRequest(std::shared_ptr<PendingCustomSchemeRequest> pending);
 
   // === Cursor detection ===
   void updateCursorFromCssStyle(const std::string& cursor_style);

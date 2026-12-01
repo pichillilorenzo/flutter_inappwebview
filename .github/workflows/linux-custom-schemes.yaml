@@ -1,0 +1,104 @@
+name: Linux custom scheme isolation
+
+on:
+  pull_request:
+    paths:
+      - 'flutter_inappwebview_linux/**'
+      - '.github/workflows/linux-custom-schemes.yaml'
+  push:
+    branches: [master, fix/6499-linux-custom-scheme-isolation]
+    paths:
+      - 'flutter_inappwebview_linux/**'
+      - '.github/workflows/linux-custom-schemes.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    name: Portable custom scheme ownership
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    env:
+      CXX: clang++
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test actual routing and Dart completion methods
+        run: python3 flutter_inappwebview_linux/linux/test/run_custom_scheme_request_test.py
+      - name: Test existing backend creation and host lifetime
+        run: |
+          python3 flutter_inappwebview_linux/linux/test/run_creation_backend_test.py
+          python3 flutter_inappwebview_linux/linux/test/run_host_lifetime_test.py
+
+  webkit:
+    name: WPE WebKit custom schemes (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    container: debian:bookworm-slim
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            machine: x86_64
+            sdk_sha256: ca7e706c0ec2f66623fede2c369e3e13339448843e125f2ccd1553f4a3c4bcaf
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+            sdk_sha256: d59f7c7a00d2d15370afc805dfa3a2e017c04833320805f5299989865913dc3d
+    env:
+      WPE_SDK: /opt/wpe-sdk
+      PKG_CONFIG_PATH: /opt/wpe-sdk/lib/pkgconfig
+      LD_LIBRARY_PATH: /opt/wpe-sdk/lib
+      LIBRARY_PATH: /opt/wpe-sdk/lib
+      CXX: clang++
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Install the native headless test dependencies
+        run: |
+          set -eu
+          apt-get update -y
+          apt-get install -y ca-certificates curl git python3 zstd build-essential clang \
+            pkg-config cmake ninja-build libblkid1 libcurl4-openssl-dev libglib2.0-dev \
+            libgtk-3-dev liblzma5 liblzma-dev libsecret-1-dev libsoup-3.0-dev \
+            libwebkit2gtk-4.1-dev libxkbcommon-dev binutils dbus \
+            libgl1-mesa-dri libegl1 libglx-mesa0 util-linux passwd
+          useradd --create-home --uid 1001 scheme-probe
+          install -d -m 755 -o scheme-probe -g scheme-probe "$RUNNER_TEMP/custom-scheme-evidence"
+      - uses: actions/checkout@v4
+      - name: Verify and install the pinned WPE runtime SDK
+        env:
+          EXPECTED_MACHINE: ${{ matrix.machine }}
+          SDK_SHA256: ${{ matrix.sdk_sha256 }}
+        run: |
+          set -eu
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          asset="wpe-runtime-2.48.7-linux-$EXPECTED_MACHINE.tar.zst"
+          base=https://github.com/Otzaria/otzaria-wpe-runtime/releases/download/wpe-2.48.7-print-to-pdf
+          curl -fSL --retry 3 --retry-delay 5 --max-time 300 -o "$RUNNER_TEMP/$asset" "$base/$asset"
+          printf '%s  %s\n' "$SDK_SHA256" "$RUNNER_TEMP/$asset" | sha256sum -c -
+          tar -C /opt -I zstd -xf "$RUNNER_TEMP/$asset"
+          pkg-config --print-errors --exists \
+            wpe-webkit-2.0 wpe-platform-2.0 wpe-platform-headless-2.0 wpe-1.0
+          test "$(pkg-config --modversion wpe-webkit-2.0)" = 2.48.7
+          cp "$WPE_SDK/VERSIONS" "$RUNNER_TEMP/custom-scheme-evidence/sdk-versions.log"
+          git rev-parse HEAD > "$RUNNER_TEMP/custom-scheme-evidence/source.log"
+      - name: Test modules, relative fetch, CSP and WebView ownership
+        run: |
+          set -eu
+          runuser -u scheme-probe -- dbus-run-session -- \
+            python3 "$GITHUB_WORKSPACE/flutter_inappwebview_linux/linux/test/run_custom_scheme_webkit_test.py" \
+              --output "$RUNNER_TEMP/custom-scheme-evidence/run"
+      - name: Keep real runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: custom-scheme-webkit-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/custom-scheme-evidence/*.log
+            ${{ runner.temp }}/custom-scheme-evidence/run/manifest.json
+            ${{ runner.temp }}/custom-scheme-evidence/run/*.log
+            ${{ runner.temp }}/custom-scheme-evidence/run/*.stdout
+            ${{ runner.temp }}/custom-scheme-evidence/run/*.stderr
+          if-no-files-found: warn

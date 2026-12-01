@@ -6,6 +6,7 @@
 // - WPEBackend-FDO (HAVE_WPE_BACKEND_LEGACY): Legacy API for older systems
 
 #include "in_app_webview.h"
+#include "custom_scheme_handler.h"
 #include "dma_buf_import_policy.h"
 
 #include <dlfcn.h>
@@ -370,6 +371,7 @@ InAppWebView::~InAppWebView() {
   has_console_message_listener_ = false;
   debugLog("dealloc InAppWebView");
   is_disposing_.store(true);
+  custom_scheme_router_.reset();
   pending_java_script_calls_->cancelAll();
   CancelHiddenPixelBufferTrim();
   CancelHostBoundPopups();
@@ -8502,48 +8504,17 @@ void InAppWebView::RegisterCustomSchemes() {
   if (webview_ == nullptr || settings_ == nullptr) {
     return;
   }
-
-  const auto& schemes = settings_->resourceCustomSchemes;
-  if (schemes.empty()) {
-    return;
-  }
-
-  WebKitWebContext* context = webkit_web_view_get_context(webview_);
-  if (context == nullptr) {
-    errorLog("InAppWebView: Could not get WebKitWebContext for custom scheme registration");
-    return;
-  }
-
-  // Built-in schemes that cannot be overridden per WebKit API
-  // WPE WebKit explicitly prohibits registering these - the warning says:
-  // "Registering special URI scheme https is no longer allowed"
-  static const std::set<std::string> builtInSchemes = {
-    "http", "https", "file", "data", "about", "blob"
-  };
-
-  for (const auto& scheme : schemes) {
-    if (scheme.empty()) {
-      continue;
-    }
-
-    // Don't allow overriding built-in schemes - WebKit will reject them
-    if (builtInSchemes.find(scheme) != builtInSchemes.end()) {
-      continue;
-    }
-
-    // Register the custom URI scheme with the web context
-    webkit_web_context_register_uri_scheme(
-        context, scheme.c_str(), InAppWebView::OnCustomSchemeRequest, this, nullptr);
-  }
+  custom_scheme_router_ = std::make_unique<CustomSchemeRequestRouter>(
+      webview_, settings_->resourceCustomSchemes,
+      [this](std::shared_ptr<PendingCustomSchemeRequest> pending) {
+        OnCustomSchemeRequest(std::move(pending));
+      });
 }
 
-void InAppWebView::OnCustomSchemeRequest(WebKitURISchemeRequest* request, gpointer user_data) {
-  auto* self = static_cast<InAppWebView*>(user_data);
-  if (self == nullptr || self->webview_ == nullptr || self->channel_delegate_ == nullptr) {
-    // Finish with error if we can't handle it
-    g_autoptr(GError) error =
-        g_error_new(G_IO_ERROR, G_IO_ERROR_FAILED, "WebView not available");
-    webkit_uri_scheme_request_finish_error(request, error);
+void InAppWebView::OnCustomSchemeRequest(std::shared_ptr<PendingCustomSchemeRequest> pending) {
+  WebKitURISchemeRequest* request = pending->get();
+  if (request == nullptr || webview_ == nullptr || channel_delegate_ == nullptr) {
+    pending->Fail(G_IO_ERROR_FAILED, "WebView not available");
     return;
   }
 
@@ -8579,54 +8550,32 @@ void InAppWebView::OnCustomSchemeRequest(WebKitURISchemeRequest* request, gpoint
   auto webResourceRequest =
       std::make_shared<WebResourceRequest>(url_str, method_str, headers_map, true);
 
-  // Hold a reference to the request while we wait for the Dart callback
-  g_object_ref(request);
-
   // Create callback to handle response from Dart
   auto callback = std::make_unique<WebViewChannelDelegate::LoadResourceWithCustomSchemeCallback>();
 
   // Set up the nonNullSuccess handler to process the response
-  callback->nonNullSuccess = [request](const std::shared_ptr<CustomSchemeResponse>& response) -> bool {
-    if (response == nullptr || response->data.empty()) {
-      // No response provided - finish with error
-      g_autoptr(GError) error =
-          g_error_new(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Resource not found");
-      webkit_uri_scheme_request_finish_error(request, error);
+  callback->nonNullSuccess = [pending](const std::shared_ptr<CustomSchemeResponse>& response) -> bool {
+    if (response == nullptr) {
+      pending->Fail(G_IO_ERROR_NOT_FOUND, "Resource not found");
     } else {
-      // Create input stream from response data
-      GInputStream* stream =
-          g_memory_input_stream_new_from_data(g_memdup2(response->data.data(), response->data.size()),
-                                              response->data.size(), g_free);
-
-      // Finish the request with the response data
-      webkit_uri_scheme_request_finish(request, stream, response->data.size(),
-                                       response->contentType.c_str());
-
-      g_object_unref(stream);
+      pending->Finish(response->data, response->contentType, response->headers);
     }
-    g_object_unref(request);
     return false;  // Don't run defaultBehaviour
   };
 
   // Set up the nullSuccess handler for when Dart returns null
-  callback->nullSuccess = [request]() -> bool {
-    g_autoptr(GError) error =
-        g_error_new(G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Resource not found");
-    webkit_uri_scheme_request_finish_error(request, error);
-    g_object_unref(request);
+  callback->nullSuccess = [pending]() -> bool {
+    pending->Fail(G_IO_ERROR_NOT_FOUND, "Resource not found");
     return false;  // Don't run defaultBehaviour
   };
 
   // Set up the error handler
-  callback->error = [request](const std::string& code, const std::string& message) {
-    g_autoptr(GError) error =
-        g_error_new(G_IO_ERROR, G_IO_ERROR_FAILED, "%s: %s", code.c_str(), message.c_str());
-    webkit_uri_scheme_request_finish_error(request, error);
-    g_object_unref(request);
+  callback->error = [pending](const std::string& code, const std::string& message) {
+    pending->Fail(G_IO_ERROR_FAILED, code + ": " + message);
   };
 
   // Invoke the Dart callback
-  self->channel_delegate_->onLoadResourceWithCustomScheme(webResourceRequest, std::move(callback));
+  channel_delegate_->onLoadResourceWithCustomScheme(webResourceRequest, std::move(callback));
 }
 
 }  // namespace flutter_inappwebview_plugin

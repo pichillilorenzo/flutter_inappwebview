@@ -140,7 +140,8 @@ namespace flutter_inappwebview_plugin
       wil::com_ptr<ICoreWebView2Environment> webViewEnv,
       wil::com_ptr<ICoreWebView2Controller> webViewController,
       wil::com_ptr<ICoreWebView2CompositionController> webViewCompositionController)> completionHandler,
-      std::shared_ptr<std::string> failureStage = nullptr);
+      std::shared_ptr<std::string> failureStage = nullptr,
+      std::function<bool()> cancellationRequested = nullptr);
 
     // custom_platform_view
     ABI::Windows::UI::Composition::IVisual* const surface()

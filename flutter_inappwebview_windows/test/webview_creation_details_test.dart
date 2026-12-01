@@ -213,6 +213,7 @@ void main() {
       await controller.dispose();
       expect(nativeCalls.map((call) => call.method), [
         'createInAppWebView',
+        'cancelInAppWebViewCreation',
         'dispose',
       ]);
     });

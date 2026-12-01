@@ -58,6 +58,7 @@ list(APPEND PLUGIN_SOURCES
   "types/channel_delegate.h"
   "types/base_callback_result.h"
   "types/one_shot_callback.h"
+  "types/pending_resource_creation.h"
   "in_app_webview/webview_lifecycle_state.h"
   "custom_platform_view/surface_pool_slot.h"
   "custom_platform_view/delayed_texture_trim.h"
@@ -374,8 +375,10 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(${TEST_RUNNER}
   test/flutter_inappwebview_windows_plugin_test.cpp
+  test/pending_resource_creation_test.cpp
   custom_platform_view/util/rohelper.cc
   types/custom_scheme_registration.cpp
+  types/new_window_requested_args.cpp
 )
 # A real dynamically loaded DLL exercises the background callback's module lease.
 add_library(probe_fixture SHARED test/module_probe_launcher_fixture.cpp)
@@ -385,6 +388,7 @@ apply_standard_settings(${TEST_RUNNER})
 target_include_directories(${TEST_RUNNER} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${TEST_RUNNER} PRIVATE flutter flutter_wrapper_plugin gtest_main)
 target_link_libraries(${TEST_RUNNER} PRIVATE ${CMAKE_BINARY_DIR}/packages/Microsoft.Web.WebView2/build/native/Microsoft.Web.WebView2.targets)
+target_link_libraries(${TEST_RUNNER} PRIVATE ${CMAKE_BINARY_DIR}/packages/Microsoft.Windows.ImplementationLibrary/build/native/Microsoft.Windows.ImplementationLibrary.targets)
 target_link_libraries(${TEST_RUNNER} PRIVATE ole32)
 target_link_libraries(${TEST_RUNNER} PRIVATE ${CMAKE_BINARY_DIR}/packages/nlohmann.json/build/native/nlohmann.json.targets)
 

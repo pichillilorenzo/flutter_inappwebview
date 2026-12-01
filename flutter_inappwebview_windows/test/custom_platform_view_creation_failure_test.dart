@@ -98,6 +98,7 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(IN_APP_WEBVIEW_STATIC_CHANNEL, (call) async {
           pluginChannelCalls.add(call);
+          if (call.method == 'cancelInAppWebViewCreation') return false;
           await releaseCreation.future;
           throw PlatformException(code: '0', message: 'creation failed');
         });
@@ -114,6 +115,7 @@ void main() {
     await disposeFuture.timeout(const Duration(seconds: 5));
     expect(pluginChannelCalls.map((call) => call.method), const [
       'createInAppWebView',
+      'cancelInAppWebViewCreation',
     ]);
   });
 

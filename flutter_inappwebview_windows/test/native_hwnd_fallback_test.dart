@@ -15,12 +15,16 @@ void main() {
 
   test('every composition failure point falls back to the HWND controller', () {
     // CreateCoreWebView2CompositionController, sync or in its callback.
+    final failureBranch = manager.indexOf(
+      'failureStage->find("CompositionController") != std::string::npos) {',
+    );
+    expect(failureBranch, greaterThanOrEqualTo(0));
     expect(
-      manager,
-      contains(
-        'failureStage->find("CompositionController") != std::string::npos) {\n'
-        '          createInWindow(hwnd, *failureStage, errorCode);',
+      manager.substring(
+        failureBranch,
+        manager.indexOf('\n        else {', failureBranch),
       ),
+      contains('createInWindow(hwnd, *failureStage, errorCode);'),
     );
     // No Windows.Graphics.Capture, or no graphics context at all.
     expect(
@@ -41,9 +45,7 @@ void main() {
     expect(manager, contains('TextureBridge::ProbeCapture('));
     expect(
       manager,
-      contains(
-        'createInWindow(createHostWindow(parent), captureStage, captureHr);',
-      ),
+      contains('createInWindow(createHost(parent), captureStage, captureHr);'),
     );
   });
 

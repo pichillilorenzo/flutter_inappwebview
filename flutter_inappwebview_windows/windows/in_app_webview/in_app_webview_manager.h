@@ -6,7 +6,9 @@
 #include <cstddef>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <variant>
@@ -21,6 +23,7 @@
 #include "../types/channel_delegate.h"
 #include "../types/lifetime_token.h"
 #include "../types/new_window_requested_args.h"
+#include "../types/pending_resource_creation.h"
 #include "windows.ui.composition.h"
 
 namespace flutter_inappwebview_plugin
@@ -33,7 +36,7 @@ namespace flutter_inappwebview_plugin
     const FlutterInappwebviewWindowsPlugin* plugin;
     std::map<uint64_t, std::unique_ptr<CustomPlatformView>> webViews;
     std::map<std::string, std::unique_ptr<CustomPlatformView>> keepAliveWebViews;
-    std::map<int64_t, std::unique_ptr<NewWindowRequestedArgs>> windowWebViews;
+    std::map<int64_t, std::shared_ptr<NewWindowRequestedArgs>> windowWebViews;
     int64_t windowAutoincrementId = 0;
 
     // Composition resources are created on first use, on the calling (UI) thread.
@@ -59,6 +62,7 @@ namespace flutter_inappwebview_plugin
 
     InAppWebViewManager(const FlutterInappwebviewWindowsPlugin* plugin);
     ~InAppWebViewManager();
+    std::weak_ptr<void> aliveToken() const { return alive_.weak(); }
 
     void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& method_call,
@@ -72,6 +76,15 @@ namespace flutter_inappwebview_plugin
     // Parks webview hosts and drops file-drop sinks when the view is destroyed.
     void watchFlutterView(HWND flutterViewHwnd);
   private:
+    struct PendingCreation
+    {
+      explicit PendingCreation(std::function<void(HWND)> release) : host(std::move(release)) {}
+      PendingResourceCreation<HWND> host;
+      std::optional<std::string> requestId;
+      std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>> result;
+      std::shared_ptr<NewWindowRequestedArgs> windowRequest;
+    };
+
     inline static rx::RoHelper* rohelper_ = nullptr;
     inline static ABI::Windows::System::IDispatcherQueueController* dispatcher_queue_controller_ = nullptr;
     inline static GraphicsContext* graphics_context_ = nullptr;
@@ -79,6 +92,7 @@ namespace flutter_inappwebview_plugin
     WNDCLASS windowClass_ = {};
     std::set<HWND> watchedFlutterViews_;
     std::set<HWND> pendingWebViewHosts_;
+    std::set<std::shared_ptr<PendingCreation>> pendingCreations_;
     std::map<HWND, bool> windowMinimizedStates_;
     HWND parkingWindow_ = nullptr;
     LifetimeToken alive_;
@@ -101,6 +115,7 @@ namespace flutter_inappwebview_plugin
     static LRESULT CALLBACK FlutterViewSubclassProc(HWND hwnd, UINT message,
       WPARAM wParam, LPARAM lParam, UINT_PTR subclassId, DWORD_PTR refData);
     HWND createHostWindow(HWND parent);
+    bool cancelPendingCreation(const std::string& requestId);
     static ABI::Windows::System::IDispatcherQueueController* detachSharedResourcesForShutdown();
     static void shutdownDispatcherQueue(ABI::Windows::System::IDispatcherQueueController* dispatcherQueueController);
   };

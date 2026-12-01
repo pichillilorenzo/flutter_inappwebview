@@ -580,6 +580,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
   bool _surfaceSizeReportScheduled = false;
   Size? _laidOutSize;
+  (Size, double)? _reportedSurfaceSize;
 
   // HWND mode: the native window follows this view and hides while it is
   // not shown. Read in build, so a change rebuilds and runs the tracker.
@@ -590,7 +591,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
   Int32List _hostWindowClip = _noClip;
   bool _desiredHostHidden = true;
   Int32List _desiredHostClip = _noClip;
-  (Offset, Size, double)? _hostWindowPlacement;
+  (Offset, Size, double, double)? _surfacePlacement;
 
   // Flutter cannot paint over the window, so it is cut out or hidden under
   // Flutter content; this capture of the page is drawn in its place.
@@ -663,11 +664,9 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
               if (!mounted) return;
               widget.onPlatformViewCreated?.call(id);
               setState(() {});
-              if (_isHwndMode) {
-                SchedulerBinding.instance.addPostFrameCallback(
-                  _trackHostWindow,
-                );
-              }
+              SchedulerBinding.instance.addPostFrameCallback(
+                _trackPlatformView,
+              );
             },
             creationKey: widget.creationKey,
             arguments: widget.creationParams,
@@ -704,6 +703,13 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
       _flutterView?.devicePixelRatio ??
       PlatformDispatcher.instance.implicitView?.devicePixelRatio ??
       1.0;
+
+  double _surfaceScale(RenderBox box, [Matrix4? transform]) {
+    final matrix = transform ?? box.getTransformTo(null);
+    final origin = MatrixUtils.transformPoint(matrix, Offset.zero);
+    final unit = MatrixUtils.transformPoint(matrix, const Offset(1, 0));
+    return _scaleFactor * (unit - origin).distance;
+  }
 
   @override
   void didChangeMetrics() {
@@ -1084,8 +1090,20 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     if (box != null && box.hasSize) {
       await _controller.ready;
       if (!mounted || !box.attached) return;
-      unawaited(_controller._setSize(box.size, _scaleFactor));
+      final scale = _surfaceScale(box);
+      if (scale.isFinite && scale > 0) {
+        _sendChangedSurfaceSize(box.size, scale);
+      }
     }
+  }
+
+  // Layout and paint tracking share one size report, including the first
+  // layout of a page which was created while it was kept off screen.
+  void _sendChangedSurfaceSize(Size size, double scale) {
+    final current = (size, scale);
+    if (_reportedSurfaceSize == current) return;
+    _reportedSurfaceSize = current;
+    unawaited(_controller._setSize(size, scale));
   }
 
   void _reportWidgetPosition() async {
@@ -1102,9 +1120,9 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
       _controller.value.isInitialized &&
       _controller.renderMode == WindowsWebViewRenderMode.hwnd;
 
-  /// Runs after every frame while the view lives in HWND mode.
-  void _trackHostWindow(Duration _) {
-    if (!mounted || !_isHwndMode) return;
+  /// A paint transform can change without laying out the WebView again.
+  void _trackPlatformView(Duration _) {
+    if (!mounted) return;
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
     var hidden = !_tickerEnabled;
     var covered = false;
@@ -1120,29 +1138,34 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
         final placement = (
           MatrixUtils.transformPoint(transform, Offset.zero),
           box.size,
+          _surfaceScale(box, transform),
           _scaleFactor,
         );
-        if (placement != _hostWindowPlacement) {
-          _hostWindowPlacement = placement;
-          unawaited(_controller._setSize(placement.$2, placement.$3));
-          unawaited(_controller._setPosition(placement.$1, placement.$3));
+        if (placement != _surfacePlacement) {
+          _surfacePlacement = placement;
+          _sendChangedSurfaceSize(placement.$2, placement.$3);
+          unawaited(_controller._setPosition(placement.$1, placement.$4));
         }
-        final rects = _coveringRects(box, transform);
-        if (rects == null) {
-          covered = true;
-          hidden = true;
-        } else if (rects.isNotEmpty) {
-          covered = true;
-          clip = _hostClip(rects, placement.$1, placement.$3);
+        if (_isHwndMode) {
+          final rects = _coveringRects(box, transform);
+          if (rects == null) {
+            covered = true;
+            hidden = true;
+          } else if (rects.isNotEmpty) {
+            covered = true;
+            clip = _hostClip(rects, placement.$1, placement.$4);
+          }
         }
       }
     }
-    _updateHostWindow(
-      hidden: hidden,
-      clip: clip,
-      covered: covered && _tickerEnabled,
-    );
-    SchedulerBinding.instance.addPostFrameCallback(_trackHostWindow);
+    if (_isHwndMode) {
+      _updateHostWindow(
+        hidden: hidden,
+        clip: clip,
+        covered: covered && _tickerEnabled,
+      );
+    }
+    SchedulerBinding.instance.addPostFrameCallback(_trackPlatformView);
   }
 
   static const _coverSnapshotTimeout = Duration(milliseconds: 300);

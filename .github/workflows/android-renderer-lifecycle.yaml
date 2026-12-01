@@ -45,7 +45,8 @@ jobs:
             --tests '*InAppWebViewRendererLifecycleTest' \
             --tests '*PendingJavaScriptCallbacksTest' \
             --tests '*ConsoleMessageBatchTest' \
-            --tests '*ContentBlockerHotPathTest'
+            --tests '*ContentBlockerHotPathTest' \
+            --tests '*CustomSchemeResponseTest'
       - name: Preserve native console measurements and test reports
         if: always()
         uses: actions/upload-artifact@v4

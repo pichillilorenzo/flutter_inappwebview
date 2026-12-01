@@ -62,7 +62,18 @@ inline GError* g_error_new(int, int code, const char* format, ...) {
   vsnprintf(message, sizeof(message), format, args); va_end(args);
   return new GError{code, message};
 }
-struct SoupMessageHeaders { std::map<std::string, std::string> values; };
+inline void g_free(gpointer data) { std::free(data); }
+inline char* g_strdup(const char* value) { return ::strdup(value); }
+inline unsigned g_str_hash(const void*) { return 0; }
+inline bool g_str_equal(const void* a, const void* b) { return std::strcmp(static_cast<const char*>(a), static_cast<const char*>(b)) == 0; }
+struct GHashTable { std::map<std::string, std::string> values; };
+inline GHashTable* g_hash_table_new_full(unsigned (*)(const void*), bool (*)(const void*, const void*), GDestroyNotify, GDestroyNotify) { return new GHashTable; }
+inline void g_hash_table_unref(GHashTable* table) { delete table; }
+inline bool g_hash_table_contains(GHashTable* table, const char* key) { return table->values.count(key); }
+inline void g_hash_table_insert(GHashTable* table, char* key, char* value) {
+  table->values[key] = value; g_free(key); g_free(value);
+}
+struct SoupMessageHeaders { std::map<std::string, std::string> values; std::string parsed_type; };
 constexpr int SOUP_MESSAGE_HEADERS_RESPONSE = 1;
 inline SoupMessageHeaders* soup_message_headers_new(int) { return new SoupMessageHeaders; }
 inline void soup_message_headers_append(SoupMessageHeaders* headers, const char* name, const char* value) {
@@ -71,6 +82,37 @@ inline void soup_message_headers_append(SoupMessageHeaders* headers, const char*
 inline const char* soup_message_headers_get_one(SoupMessageHeaders* headers, const char* name) {
   const auto found = headers->values.find(lowercase(name));
   return found == headers->values.end() ? nullptr : found->second.c_str();
+}
+inline std::string trim(std::string value) {
+  const auto first = value.find_first_not_of(" \t");
+  if (first == std::string::npos) return {};
+  return value.substr(first, value.find_last_not_of(" \t") - first + 1);
+}
+// Soup is an external API double here, not a replacement MIME parser.
+inline const char* soup_message_headers_get_content_type(SoupMessageHeaders* headers, GHashTable** parameters) {
+  const char* raw = soup_message_headers_get_one(headers, "Content-Type");
+  if (!raw) return nullptr;
+  const std::string value(raw);
+  size_t next = value.find(';');
+  headers->parsed_type = trim(value.substr(0, next));
+  if (headers->parsed_type.find('/') == std::string::npos) return nullptr;
+  *parameters = new GHashTable;
+  while (next != std::string::npos) {
+    size_t start = next + 1; next = value.find(';', start);
+    std::string parameter = value.substr(start, next - start);
+    auto equal = parameter.find('=');
+    if (equal == std::string::npos) continue;
+    auto name = lowercase(trim(parameter.substr(0, equal)));
+    auto content = trim(parameter.substr(equal + 1));
+    if (content.size() >= 2 && content.front() == '"' && content.back() == '"') content = content.substr(1, content.size() - 2);
+    (*parameters)->values[name] = content;
+  }
+  return headers->parsed_type.c_str();
+}
+inline void soup_message_headers_set_content_type(SoupMessageHeaders* headers, const char* type, GHashTable* parameters) {
+  std::string value(type);
+  if (parameters) for (const auto& parameter : parameters->values) value += "; " + parameter.first + "=" + parameter.second;
+  headers->values["content-type"] = value;
 }
 struct SoupMessageHeadersIter {
   std::map<std::string, std::string>::const_iterator current, end;
@@ -93,7 +135,6 @@ struct GInputStream : GObject { std::vector<uint8_t> bytes; };
 inline GInputStream* g_memory_input_stream_new_from_bytes(GBytes* bytes) {
   auto* stream = new GInputStream; stream->bytes = bytes->bytes; return stream;
 }
-inline void g_free(gpointer data) { std::free(data); }
 inline gpointer g_memdup2(const void* bytes, size_t length) {
   void* data = std::malloc(length); if (length) std::memcpy(data, bytes, length); return data;
 }

@@ -8558,7 +8558,7 @@ void InAppWebView::OnCustomSchemeRequest(std::shared_ptr<PendingCustomSchemeRequ
     if (response == nullptr) {
       pending->Fail(G_IO_ERROR_NOT_FOUND, "Resource not found");
     } else {
-      pending->Finish(response->data, response->contentType, response->headers);
+      pending->Finish(response->data, response->contentType, response->headers, response->contentEncoding);
     }
     return false;  // Don't run defaultBehaviour
   };

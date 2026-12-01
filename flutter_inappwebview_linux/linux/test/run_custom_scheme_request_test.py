@@ -9,13 +9,14 @@ import subprocess
 import tempfile
 
 
-CASES = ['routing-first', 'routing-last', 'headers', 'empty', 'null-response',
+CASES = ['routing-first', 'routing-last', 'headers', 'charset-fallback', 'charset-precedence', 'empty', 'null-response',
          'dart-error', 'disposal', 'absent-owner', 'unregistered-scheme',
          'reentrant-invoke', 'reentrant-finish', 'reentrant-two-pending', 'scheme-validation']
 RED = {'routing-first': 'request must reach its own WebView',
        'routing-last': 'request must reach its own WebView',
        'headers': 'response CSP header must survive native delivery',
-       'empty': 'empty bytes are a successful response'}
+       'empty': 'empty bytes are a successful response',
+       'charset-fallback': 'fallback Content-Type must carry the requested character encoding'}
 
 
 def main():

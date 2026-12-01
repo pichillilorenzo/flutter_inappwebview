@@ -704,17 +704,16 @@ public class InAppWebViewClient extends WebViewClient {
       }
 
       if (customSchemeResponse != null) {
+        WebResourceResponse customResponse = customSchemeResponse.toWebResourceResponse();
         WebResourceResponse response = null;
         try {
-          response = webView.contentBlockerHandler.checkUrl(webView, request, customSchemeResponse.getContentType());
+          response = webView.contentBlockerHandler.checkUrl(webView, request, customResponse.getMimeType());
         } catch (Exception e) {
           Log.e(LOG_TAG, "", e);
         }
         if (response != null)
           return response;
-        return new WebResourceResponse(customSchemeResponse.getContentType(),
-                customSchemeResponse.getContentType(),
-                new ByteArrayInputStream(customSchemeResponse.getData()));
+        return customResponse;
       }
     }
 

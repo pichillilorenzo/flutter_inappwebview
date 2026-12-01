@@ -4,6 +4,7 @@
 
 - Keep the shared console bootstrap neutral for related views and apply policy only to the owning document on load, so parent/popup callbacks and allowlists stay independent across navigation.
 - Let application shortcuts, including Alt+X, function keys, and Escape, reach the Flutter host while preserving WebView typing, editing, and AltGr input. Keep shortcut repeats and releases routed consistently with key-down.
+- Isolate custom-scheme requests by their owning WebView on shared contexts, cancel pending requests on disposal, preserve response headers and valid empty payloads, and honor fallback character encodings without overriding an explicit MIME charset.
 - Filter console before JavaScript string conversion once the document policy arrives and before native Flutter IPC, retain bounded batches through Dart, and synchronize console listeners across rebuilds and keep-alive reuse. Inline native subscriptions stay disabled until a live Dart controller attaches, including delayed keep-alive creation.
 
 ## 0.1.0-beta.1

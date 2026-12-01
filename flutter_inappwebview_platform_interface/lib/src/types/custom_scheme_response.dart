@@ -22,7 +22,7 @@ class CustomSchemeResponse_ {
   ///HTTP headers sent with the data, such as `Content-Security-Policy`.
   ///`Content-Type` is derived from [contentType] unless it is listed here.
   ///
-  ///**NOTE**: used on iOS, macOS, Windows and Linux; other platforms ignore it.
+  ///**NOTE**: used on Android 5.0+ (API 21+), iOS, macOS, Windows and Linux; other platforms ignore it.
   Map<String, String>? headers;
 
   CustomSchemeResponse_({

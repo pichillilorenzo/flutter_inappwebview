@@ -31,7 +31,8 @@ class PendingCustomSchemeRequest {
   WebKitURISchemeRequest* get() const { return request_; }
 
   bool Finish(const std::vector<uint8_t>& data, const std::string& contentType,
-              const std::optional<std::map<std::string, std::string>>& headers) {
+              const std::optional<std::map<std::string, std::string>>& headers,
+              const std::string& contentEncoding = {}) {
     if (!owner_active_()) {
       return Fail(G_IO_ERROR_CANCELLED, "Custom scheme owner was disposed");
     }
@@ -53,6 +54,23 @@ class PendingCustomSchemeRequest {
       }
       if (soup_message_headers_get_one(nativeHeaders, "Content-Type") == nullptr) {
         soup_message_headers_append(nativeHeaders, "Content-Type", contentType.c_str());
+        if (!contentEncoding.empty()) {
+          GHashTable* parameters = nullptr;
+          const char* parsed = soup_message_headers_get_content_type(nativeHeaders, &parameters);
+          if (parsed != nullptr) {
+            // Soup parses and quotes MIME parameters; do not append unescaped
+            // charset data or replace an existing charset from contentType.
+            const std::string mimeType(parsed);
+            if (parameters == nullptr) {
+              parameters = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+            }
+            if (!g_hash_table_contains(parameters, "charset")) {
+              g_hash_table_insert(parameters, g_strdup("charset"), g_strdup(contentEncoding.c_str()));
+              soup_message_headers_set_content_type(nativeHeaders, mimeType.c_str(), parameters);
+            }
+          }
+          if (parameters != nullptr) g_hash_table_unref(parameters);
+        }
       }
       webkit_uri_scheme_response_set_content_type(
           response, soup_message_headers_get_one(nativeHeaders, "Content-Type"));

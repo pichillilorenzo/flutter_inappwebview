@@ -13,6 +13,7 @@ namespace flutter_inappwebview_plugin {
 struct CustomSchemeResponse {
   std::vector<uint8_t> data;
   std::string contentType = "text/plain";
+  std::string contentEncoding = "utf-8";
   std::optional<std::map<std::string, std::string>> headers;
 };
 struct WebResourceRequest {
@@ -87,6 +88,41 @@ void headers() {
           request.response_headers.at("content-security-policy") == "default-src 'none'; script-src 'self'", "response CSP header must survive native delivery");
   require(request.content_type == "text/javascript; charset=utf-8", "explicit Content-Type must be preserved");
   require(request.completions == 1 && request.refs == 1, "response must complete once");
+}
+void charset_fallback() {
+  Fixture f; f.owner_a.RegisterCustomSchemes();
+  WebKitURISchemeRequest request(&f.a, "plugin-asset://a/text.txt");
+  auto value = response();
+  value->headers = std::nullopt;
+  value->contentType = "text/plain";
+  value->contentEncoding = "windows-1255";
+  value->data = {0xf9, 0xec, 0xe5, 0xed};
+  dispatch(f.context, request); f.channel_a.callbacks.at(0)->nonNullSuccess(value);
+  require(request.content_type == "text/plain; charset=windows-1255",
+          "fallback Content-Type must carry the requested character encoding");
+  require(request.result == value->data && request.completions == 1 && request.refs == 1,
+          "charset fallback must preserve bytes and finish once");
+  require(!request.response_headers.count("content-encoding"),
+          "a character encoding must not become an HTTP content coding");
+}
+void charset_precedence() {
+  Fixture f; f.owner_a.RegisterCustomSchemes();
+  auto value = response();
+  value->headers = std::nullopt;
+  value->contentType = "text/plain; Charset=iso-8859-8";
+  value->contentEncoding = "windows-1255";
+  WebKitURISchemeRequest mime(&f.a, "plugin-asset://a/mime.txt");
+  dispatch(f.context, mime); f.channel_a.callbacks.at(0)->nonNullSuccess(value);
+  require(mime.content_type == value->contentType,
+          "an existing MIME charset must override the fallback encoding");
+  value = response();
+  value->contentType = "text/plain";
+  value->contentEncoding = "windows-1255";
+  value->headers = std::map<std::string, std::string>{{"cOnTeNt-TyPe", "text/javascript; charset=iso-8859-8"}};
+  WebKitURISchemeRequest header(&f.a, "plugin-asset://a/header.js");
+  dispatch(f.context, header); f.channel_a.callbacks.at(1)->nonNullSuccess(value);
+  require(header.content_type == "text/javascript; charset=iso-8859-8",
+          "an explicit Content-Type header must override fallback type and charset");
 }
 void empty() {
   Fixture f; f.owner_a.RegisterCustomSchemes();
@@ -176,7 +212,8 @@ int main(int argc, char** argv) {
   using namespace flutter_inappwebview_plugin;
   const std::map<std::string, std::function<void()>> cases = {
       {"routing-first", [] { routing(false); }}, {"routing-last", [] { routing(true); }},
-      {"headers", headers}, {"empty", empty}, {"null-response", null_response},
+      {"headers", headers}, {"charset-fallback", charset_fallback},
+      {"charset-precedence", charset_precedence}, {"empty", empty}, {"null-response", null_response},
       {"dart-error", dart_error}, {"disposal", disposal}, {"absent-owner", absent_owner},
       {"unregistered-scheme", unregistered_scheme}, {"reentrant-invoke", reentrant_invoke},
       {"reentrant-finish", reentrant_finish}, {"reentrant-two-pending", reentrant_two_pending},

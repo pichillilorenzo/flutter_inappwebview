@@ -302,4 +302,36 @@ void main() {
       expect(pointerKinds(), [InAppWebViewPointerEventKind.enter]);
     });
   });
+
+  group('touch pointer cancel', () {
+    List<InAppWebViewPointerEventKind> touchUpdateKinds() => viewChannelCalls
+        .where((call) => call.method == 'setPointerUpdate')
+        .map(
+          (call) =>
+              InAppWebViewPointerEventKind.values[(call.arguments as List)[1]
+                  as int],
+        )
+        .toList();
+
+    testWidgets(
+      'forwards cancel to native so the finger is not stuck down and does not grab focus',
+      (tester) async {
+        final view = await pumpView(tester);
+        final touch = TestPointer(1, PointerDeviceKind.touch);
+
+        await tester.sendEventToBinding(touch.down(view.center));
+        await tester.sendEventToBinding(touch.cancel());
+        await tester.pump(const Duration(milliseconds: 150));
+
+        expect(touchUpdateKinds(), [
+          InAppWebViewPointerEventKind.down,
+          InAppWebViewPointerEventKind.cancel,
+        ]);
+        expect(
+          viewChannelCalls.where((call) => call.method == 'requestFocus'),
+          isEmpty,
+        );
+      },
+    );
+  });
 }

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <nlohmann/json.hpp>
@@ -4436,6 +4437,11 @@ namespace flutter_inappwebview_plugin
       pointerFlags =
         POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
       break;
+    case InAppWebViewPointerEventKind::Cancel:
+      // WebView2 has no pointer-cancel event kind; release with CANCELED flag.
+      event = COREWEBVIEW2_POINTER_EVENT_KIND_UP;
+      pointerFlags = POINTER_FLAG_UP | POINTER_FLAG_CANCELED;
+      break;
     }
 
     POINT point;
@@ -4566,37 +4572,49 @@ namespace flutter_inappwebview_plugin
     webViewCompositionController->SendMouseInput(eventKind, eventVirtualKeys_, mouseData, point);
   }
 
-  void InAppWebView::sendScroll(double delta, bool horizontal)
+  void InAppWebView::sendScroll(double delta, bool horizontal, bool ctrlKey)
   {
     if (!webViewCompositionController) {
       return;
     }
 
-    auto offset = static_cast<short>(delta * settings->scrollMultiplier);
+    const double rawOffset = ctrlKey ? delta : delta * settings->scrollMultiplier;
+    if (!std::isfinite(rawOffset)) {
+      return;
+    }
+    const auto clamped = std::clamp(
+      rawOffset,
+      static_cast<double>((std::numeric_limits<short>::min)()),
+      static_cast<double>((std::numeric_limits<short>::max)()));
+    const auto mouseData = static_cast<UINT32>(static_cast<int32_t>(static_cast<short>(clamped)));
+    auto virtualKeys = virtualKeys_.state();
+    if (ctrlKey) {
+      virtualKeys |= COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_CONTROL;
+    }
 
     if (horizontal) {
       webViewCompositionController->SendMouseInput(
-        COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL, virtualKeys_.state(),
-        offset, lastCursorPos_);
+        COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL, virtualKeys,
+        mouseData, lastCursorPos_);
     }
     else {
       webViewCompositionController->SendMouseInput(COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL,
-        virtualKeys_.state(), offset,
+        virtualKeys, mouseData,
         lastCursorPos_);
     }
   }
 
-  void InAppWebView::setScrollDelta(double delta_x, double delta_y)
+  void InAppWebView::setScrollDelta(double delta_x, double delta_y, bool ctrlKey)
   {
     if (!webViewCompositionController) {
       return;
     }
 
     if (delta_x != 0.0) {
-      sendScroll(delta_x, true);
+      sendScroll(delta_x, true, ctrlKey);
     }
     if (delta_y != 0.0) {
-      sendScroll(delta_y, false);
+      sendScroll(delta_y, false, ctrlKey);
     }
   }
 

@@ -320,6 +320,32 @@ void main() {
         false,
       ),
       (
+        'an ignored fullscreen focus ring (split pane, inactive)',
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.transparent, width: 2),
+              ),
+            ),
+          ),
+        ),
+        false,
+      ),
+      (
+        'an ignored fullscreen focus ring (split pane, active)',
+        Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: Colors.blue, width: 2),
+              ),
+            ),
+          ),
+        ),
+        false,
+      ),
+      (
         'an absorbing overlay',
         const Positioned(
           left: 40,

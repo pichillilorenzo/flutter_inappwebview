@@ -1360,14 +1360,13 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
   static const _maxClipRects = 16;
 
-  /// Whether [decoration] paints anything; a transparent layer does not cover.
+  /// Whether [decoration] fills its box. A transparent layer or a bare ring
+  /// (a pane's focus border) does not cover what lies inside it.
   static bool _paints(Decoration decoration) =>
       decoration is! BoxDecoration ||
       (decoration.color?.a ?? 0) > 0 ||
       decoration.gradient != null ||
-      decoration.image != null ||
-      decoration.border != null ||
-      (decoration.boxShadow?.isNotEmpty ?? false);
+      decoration.image != null;
 
   /// Global rects of Flutter content painted over the view, or null when the
   /// window has to hide entirely. Probes overlapping render bounds instead of

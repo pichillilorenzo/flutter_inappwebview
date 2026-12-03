@@ -296,13 +296,26 @@ void main() {
         false,
       ),
       (
-        'an ignored tooltip',
+        'an ignored painted box',
         const Positioned(
           left: 40,
           top: 30,
           width: 40,
           height: 40,
-          child: IgnorePointer(child: ColoredBox(color: Colors.black)),
+          child: IgnorePointer(
+            child: DecoratedBox(decoration: BoxDecoration(color: Colors.black)),
+          ),
+        ),
+        true,
+      ),
+      (
+        'an ignored transparent fullscreen layer',
+        const Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: Colors.transparent),
+            ),
+          ),
         ),
         false,
       ),
@@ -372,6 +385,60 @@ void main() {
         expect(clipCalls(), scenario.$3 ? [isNotEmpty, isEmpty] : isEmpty);
       });
     }
+
+    testWidgets('a tooltip shown over the view cuts it out', (tester) async {
+      final tooltip = GlobalKey<TooltipState>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Stack(
+            children: [
+              // Below the anchor, so only the tooltip overlaps the view.
+              const Positioned(
+                left: 0,
+                top: 20,
+                right: 0,
+                bottom: 0,
+                child: CustomPlatformView(),
+              ),
+              Positioned(
+                left: 0,
+                top: 0,
+                child: Tooltip(
+                  key: tooltip,
+                  message: 'tooltip',
+                  child: const SizedBox(width: 20, height: 20),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+
+      tooltip.currentState!.ensureTooltipVisible();
+      await tester.pumpAndSettle();
+      final box = tester.renderObject<RenderBox>(
+        find
+            .descendant(
+              of: find.byType(Overlay),
+              matching: find.ancestor(
+                of: find.text('tooltip'),
+                matching: find.byType(DecoratedBox),
+              ),
+            )
+            .first,
+      );
+      expect(hiddenCalls(), [false]);
+      expect(clipCalls(), [
+        physical(tester, box.localToGlobal(const Offset(0, -20)) & box.size),
+      ]);
+
+      Tooltip.dismissAllToolTips();
+      await tester.pumpAndSettle();
+      expect(hiddenCalls(), [false]);
+      expect(clipCalls().last, isEmpty);
+    });
 
     testWidgets(
       'moving a GlobalKey keeps the HWND visible and repositions it',

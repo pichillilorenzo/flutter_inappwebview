@@ -153,6 +153,34 @@ void main() {
       await tester.pump();
     }
 
+    Finder snapshotImage() => find.descendant(
+      of: find.byType(CustomPlatformView),
+      matching: find.byType(RawImage),
+    );
+
+    Future<void> finishPreview(
+      WidgetTester tester, {
+      ui.Image? previous,
+    }) async {
+      // Image codecs complete outside the fake clock. Wait for the new image
+      // instead of assuming a fixed amount of wall time is enough on CI.
+      final deadline = Stopwatch()..start();
+      while (true) {
+        await tester.pump();
+        if (snapshotImage().evaluate().isNotEmpty &&
+            tester.widget<RawImage>(snapshotImage()).image != previous) {
+          break;
+        }
+        if (deadline.elapsed > const Duration(seconds: 5)) {
+          fail('The HWND preview image was not decoded within five seconds.');
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+      }
+      await tester.pumpAndSettle();
+    }
+
     testWidgets('HWND mode reports the fallback once, with its key', (
       tester,
     ) async {
@@ -344,6 +372,70 @@ void main() {
           ),
         ),
         false,
+      ),
+      (
+        'an ignored transparent fullscreen shape',
+        const Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                color: Colors.transparent,
+                shape: RoundedRectangleBorder(),
+              ),
+            ),
+          ),
+        ),
+        false,
+      ),
+      (
+        'an ignored fullscreen shape focus ring',
+        const Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                shape: RoundedRectangleBorder(
+                  side: BorderSide(color: Colors.blue, width: 2),
+                ),
+              ),
+            ),
+          ),
+        ),
+        false,
+      ),
+      (
+        'an ignored transparent fullscreen gradient',
+        const Positioned.fill(
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                // A gradient replaces the color, even when it is transparent.
+                color: Colors.black,
+                gradient: LinearGradient(
+                  colors: [Colors.transparent, Colors.transparent],
+                ),
+              ),
+            ),
+          ),
+        ),
+        false,
+      ),
+      (
+        'an ignored filled shape',
+        const Positioned(
+          left: 40,
+          top: 30,
+          width: 40,
+          height: 40,
+          child: IgnorePointer(
+            child: DecoratedBox(
+              decoration: ShapeDecoration(
+                color: Colors.black,
+                shape: RoundedRectangleBorder(),
+              ),
+            ),
+          ),
+        ),
+        true,
       ),
       (
         'an absorbing overlay',
@@ -593,11 +685,7 @@ void main() {
         builder: (_) => const AlertDialog(content: Text('over')),
       );
       await tester.pump();
-      // Decoding the capture needs real async time.
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pumpAndSettle();
+      await finishPreview(tester);
 
       final methods = viewCalls.map((call) => call.method).toList();
       expect(
@@ -657,18 +745,6 @@ void main() {
         child: ColoredBox(color: Colors.black),
       ),
     );
-
-    Finder snapshotImage() => find.descendant(
-      of: find.byType(CustomPlatformView),
-      matching: find.byType(RawImage),
-    );
-
-    Future<void> finishPreview(WidgetTester tester) async {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pumpAndSettle();
-    }
 
     for (final size in [40.0, 200.0]) {
       testWidgets(
@@ -736,7 +812,7 @@ void main() {
             builder: (_) => const AlertDialog(content: Text('over')),
           );
           await tester.pump();
-          await finishPreview(tester);
+          await finishPreview(tester, previous: previous);
           expect(
             viewCalls.where(
               (call) => call.method == 'captureHostWindowPreview',
@@ -791,7 +867,8 @@ void main() {
         await finishPreview(tester);
         final current = tester.widget<RawImage>(snapshotImage()).image!;
         captures.first.complete(_kPreviewPng);
-        await finishPreview(tester);
+        // A stale response is rejected before starting an asynchronous codec.
+        await tester.pumpAndSettle();
         expect(tester.widget<RawImage>(snapshotImage()).image, same(current));
         expect(current.debugDisposed, isFalse);
         expect(hiddenCalls(), [false, true]);
@@ -878,7 +955,8 @@ void main() {
       };
       addTearDown(() => ui.Image.onCreate = previousOnCreate);
       capture.complete(_kPreviewPng);
-      await finishPreview(tester);
+      // The expired cover is rejected before starting an asynchronous codec.
+      await tester.pumpAndSettle();
       expect(created, isEmpty);
       expect(snapshotImage(), findsNothing);
       expect(clipCalls(), isEmpty);
@@ -900,11 +978,7 @@ void main() {
       expect(clipCalls(), isEmpty);
 
       capture.complete(_kPreviewPng);
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-      await tester.pump();
+      await finishPreview(tester);
       expect(clipCalls(), hasLength(1));
       expect(hiddenCalls(), [false]);
       expect(snapshotImage(), findsOneWidget);
@@ -1018,11 +1092,7 @@ void main() {
 
       capture.complete(_kPreviewPng);
       await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)),
-      );
-      await tester.pump();
-      await tester.pump();
+      await finishPreview(tester);
       expect(snapshotImage(), findsOneWidget);
 
       Navigator.of(context).pop();

@@ -1362,11 +1362,22 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
   /// Whether [decoration] fills its box. A transparent layer or a bare ring
   /// (a pane's focus border) does not cover what lies inside it.
-  static bool _paints(Decoration decoration) =>
-      decoration is! BoxDecoration ||
-      (decoration.color?.a ?? 0) > 0 ||
-      decoration.gradient != null ||
-      decoration.image != null;
+  static bool _paints(Decoration decoration) {
+    bool hasFill(Color? color, Gradient? gradient, DecorationImage? image) =>
+        image != null ||
+        (gradient != null
+            ? gradient.colors.any((color) => color.a > 0)
+            : (color?.a ?? 0) > 0);
+
+    if (decoration is BoxDecoration) {
+      return hasFill(decoration.color, decoration.gradient, decoration.image);
+    }
+    if (decoration is ShapeDecoration) {
+      return hasFill(decoration.color, decoration.gradient, decoration.image);
+    }
+    // A custom decoration may paint anywhere inside its bounds.
+    return true;
+  }
 
   /// Global rects of Flutter content painted over the view, or null when the
   /// window has to hide entirely. Probes overlapping render bounds instead of

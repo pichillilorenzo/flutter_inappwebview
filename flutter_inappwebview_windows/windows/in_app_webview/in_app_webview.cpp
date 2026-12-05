@@ -4578,6 +4578,13 @@ namespace flutter_inappwebview_plugin
       return;
     }
 
+    // ctrlKey marks a synthesized trackpad pinch, not a physical Ctrl+wheel.
+    // IsPinchZoomEnabled only gates native Page Scale gestures in WebView2;
+    // translating to browser zoom would otherwise bypass the app's setting.
+    if (ctrlKey && !settings->pinchZoomEnabled) {
+      return;
+    }
+
     const double rawOffset = ctrlKey ? delta : delta * settings->scrollMultiplier;
     if (!std::isfinite(rawOffset)) {
       return;

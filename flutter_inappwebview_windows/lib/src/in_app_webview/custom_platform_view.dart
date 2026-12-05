@@ -1360,6 +1360,25 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
   static const _maxClipRects = 16;
 
+  /// Whether [decoration] fills its box. A transparent layer or a bare ring
+  /// (a pane's focus border) does not cover what lies inside it.
+  static bool _paints(Decoration decoration) {
+    bool hasFill(Color? color, Gradient? gradient, DecorationImage? image) =>
+        image != null ||
+        (gradient != null
+            ? gradient.colors.any((color) => color.a > 0)
+            : (color?.a ?? 0) > 0);
+
+    if (decoration is BoxDecoration) {
+      return hasFill(decoration.color, decoration.gradient, decoration.image);
+    }
+    if (decoration is ShapeDecoration) {
+      return hasFill(decoration.color, decoration.gradient, decoration.image);
+    }
+    // A custom decoration may paint anywhere inside its bounds.
+    return true;
+  }
+
   /// Global rects of Flutter content painted over the view, or null when the
   /// window has to hide entirely. Probes overlapping render bounds instead of
   /// a grid that misses small menus; custom hit shapes may need explicit pause.
@@ -1393,9 +1412,10 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
     final centerCovered = coveringAncestorsAt(bounds.center) != null;
 
-    void collect(RenderObject object, Rect clip) {
+    void collect(RenderObject object, Rect clip, {bool ignored = false}) {
       if (rects.length > _maxClipRects) return;
-      if (object is RenderIgnorePointer && object.ignoring) return;
+      // Hits skip an ignoring subtree, yet what it paints (a tooltip) covers.
+      ignored = ignored || (object is RenderIgnorePointer && object.ignoring);
       final transform = object.getTransformTo(null);
       if (transform.determinant() == 0) return;
       final overlap = MatrixUtils.transformRect(
@@ -1403,11 +1423,12 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
         object.paintBounds,
       ).intersect(clip);
       // AbsorbPointer consumes hits without adding itself to the hit path.
-      final absorbsPointers = object is RenderAbsorbPointer && object.absorbing;
       if (!overlap.isEmpty &&
-          (absorbsPointers ||
-              (coveringAncestorsAt(overlap.center)?.contains(object) ??
-                  false))) {
+          (ignored
+              ? object is RenderDecoratedBox && _paints(object.decoration)
+              : (object is RenderAbsorbPointer && object.absorbing) ||
+                    (coveringAncestorsAt(overlap.center)?.contains(object) ??
+                        false))) {
         rects.add(overlap);
         return;
       }
@@ -1417,7 +1438,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
         final clipped = childClip == null
             ? clip
             : clip.intersect(MatrixUtils.transformRect(transform, childClip));
-        if (!clipped.isEmpty) collect(child, clipped);
+        if (!clipped.isEmpty) collect(child, clipped, ignored: ignored);
       });
     }
 

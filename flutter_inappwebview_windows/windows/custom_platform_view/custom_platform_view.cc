@@ -308,12 +308,19 @@ namespace flutter_inappwebview_plugin
       return result->Error(kErrorInvalidArgs);
     }
 
-    // setScrollDelta: [double dx, double dy]
+    // setScrollDelta: [double dx, double dy] or [double dx, double dy, bool ctrlKey]
     if (method_name.compare(kMethodSetScrollDelta) == 0) {
-      const auto delta = GetPointFromArgs(method_call.arguments());
-      if (delta && view) {
-        view->setScrollDelta(delta->first, delta->second);
-        return result->Success();
+      const auto* list =
+        std::get_if<flutter::EncodableList>(method_call.arguments());
+      if (list && (list->size() == 2 || list->size() == 3) && view) {
+        const auto dx = std::get_if<double>(&(*list)[0]);
+        const auto dy = std::get_if<double>(&(*list)[1]);
+        const auto ctrlKey =
+          list->size() == 3 ? std::get_if<bool>(&(*list)[2]) : nullptr;
+        if (dx && dy && (list->size() == 2 || ctrlKey != nullptr)) {
+          view->setScrollDelta(*dx, *dy, ctrlKey != nullptr && *ctrlKey);
+          return result->Success();
+        }
       }
       return result->Error(kErrorInvalidArgs);
     }

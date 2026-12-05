@@ -20,13 +20,21 @@ void main() {
   late List<MethodCall> viewChannelCalls;
 
   /// Returns the `[dx, dy]` arguments of every `setScrollDelta` call sent to
-  /// the native side so far.
+  /// the native side so far (excluding optional trailing `ctrlKey` flag).
   List<List<double>> scrollDeltaCalls() => viewChannelCalls
       .where((call) => call.method == 'setScrollDelta')
       .map(
-        (call) =>
-            (call.arguments as List).map((e) => (e as num).toDouble()).toList(),
+        (call) => (call.arguments as List)
+            .take(2)
+            .map((e) => (e as num).toDouble())
+            .toList(),
       )
+      .toList();
+
+  /// Returns raw `setScrollDelta` argument lists (including optional `ctrlKey`).
+  List<List<Object?>> rawScrollDeltaCalls() => viewChannelCalls
+      .where((call) => call.method == 'setScrollDelta')
+      .map((call) => List<Object?>.from(call.arguments as List))
       .toList();
 
   List<List<double>> cursorPosCalls() => viewChannelCalls
@@ -294,6 +302,151 @@ void main() {
       // 0.9 + 0.9 units cross 1.0, but the remainder must not leak across
       // separate gestures.
       expect(scrollDeltaCalls(), isEmpty);
+    });
+  });
+
+  group('trackpad pinch zoom (PointerPanZoomUpdate scale)', () {
+    testWidgets('pinch-in sends positive Ctrl+wheel delta and no scroll', (
+      tester,
+    ) async {
+      final center = await pumpView(tester);
+
+      final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(pointer.panZoomStart(center));
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, pan: const Offset(0, -15), scale: 1.1),
+      );
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, pan: const Offset(0, -30), scale: 1.21),
+      );
+      await tester.sendEventToBinding(pointer.panZoomEnd());
+      await tester.pump();
+
+      final calls = rawScrollDeltaCalls();
+      expect(calls, hasLength(2));
+      for (final args in calls) {
+        expect(args, hasLength(3));
+        expect(args[0], 0.0);
+        expect(args[1] as double, greaterThan(100.0));
+        expect(args[2], isTrue);
+      }
+    });
+
+    testWidgets('pinch-out sends negative Ctrl+wheel delta', (tester) async {
+      final center = await pumpView(tester);
+
+      final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(pointer.panZoomStart(center));
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, scale: 0.9),
+      );
+      await tester.sendEventToBinding(pointer.panZoomEnd());
+      await tester.pump();
+
+      final calls = rawScrollDeltaCalls();
+      expect(calls, hasLength(1));
+      expect(calls.single[0], 0.0);
+      expect(calls.single[1] as double, lessThan(-100.0));
+      expect(calls.single[2], isTrue);
+    });
+
+    testWidgets(
+      'returning scale to 1.0 mid-pinch keeps zooming instead of scrolling',
+      (tester) async {
+        final center = await pumpView(tester);
+
+        final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+        await tester.sendEventToBinding(pointer.panZoomStart(center));
+        await tester.sendEventToBinding(
+          pointer.panZoomUpdate(center, pan: const Offset(0, -10), scale: 1.1),
+        );
+        await tester.sendEventToBinding(
+          pointer.panZoomUpdate(center, pan: const Offset(0, -25), scale: 1.0),
+        );
+        await tester.sendEventToBinding(pointer.panZoomEnd());
+        await tester.pump();
+
+        final calls = rawScrollDeltaCalls();
+        expect(calls, hasLength(2));
+        expect(calls[0][1] as double, greaterThan(0));
+        expect(calls[0][2], isTrue);
+        expect(calls[1][1] as double, lessThan(0));
+        expect(calls[1][2], isTrue);
+      },
+    );
+
+    testWidgets('pinch gesture does not trigger scroll inertia on end', (
+      tester,
+    ) async {
+      final center = await pumpView(tester);
+
+      final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(
+        pointer.panZoomStart(center, timeStamp: Duration.zero),
+      );
+      for (var i = 1; i <= 6; i++) {
+        await tester.sendEventToBinding(
+          pointer.panZoomUpdate(
+            center,
+            pan: Offset(0, -10.0 * i),
+            scale: 1.0 + 0.05 * i,
+            timeStamp: Duration(milliseconds: 8 * i),
+          ),
+        );
+      }
+      await tester.sendEventToBinding(
+        pointer.panZoomEnd(timeStamp: const Duration(milliseconds: 56)),
+      );
+      await tester.pump();
+      final callsAtEnd = rawScrollDeltaCalls().length;
+
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(rawScrollDeltaCalls().length, callsAtEnd);
+    });
+
+    testWidgets('sub-threshold scale noise (< 0.001) still scrolls normally', (
+      tester,
+    ) async {
+      final center = await pumpView(tester);
+
+      final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(pointer.panZoomStart(center));
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, pan: const Offset(0, -5), scale: 1.0005),
+      );
+      await tester.sendEventToBinding(pointer.panZoomEnd());
+      await tester.pump();
+
+      expect(rawScrollDeltaCalls(), [
+        [0.0, -9.0],
+      ]);
+    });
+
+    testWidgets('a pan gesture after a pinch scrolls normally again', (
+      tester,
+    ) async {
+      final center = await pumpView(tester);
+
+      final pointer = TestPointer(1, PointerDeviceKind.trackpad);
+      await tester.sendEventToBinding(pointer.panZoomStart(center));
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, scale: 1.1),
+      );
+      await tester.sendEventToBinding(pointer.panZoomEnd());
+      viewChannelCalls.clear();
+
+      await tester.sendEventToBinding(pointer.panZoomStart(center));
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, pan: const Offset(0, -5)),
+      );
+      await tester.sendEventToBinding(pointer.panZoomEnd());
+      await tester.pump();
+
+      expect(rawScrollDeltaCalls(), [
+        [0.0, -9.0],
+      ]);
     });
   });
 

@@ -2,6 +2,7 @@ import 'package:flutter/services.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 import 'dart:ui' as ui show Image, instantiateImageCodec;
@@ -76,6 +77,10 @@ const double _kTrackpadGain = 1.5;
 /// notch (measured against a real WebView2), so pan*120/100 gives exact 1:1
 /// finger-to-page tracking, multiplied by the felt [_kTrackpadGain].
 double _panToWheelUnits(double pan) => (pan * 120.0 / 100.0) * _kTrackpadGain;
+
+// ~120 wheel units (one Chromium notch) per 10% pinch zoom: 120 / ln(1.1).
+const double _kTrackpadPinchWheelScale = 1259.05;
+const double _kTrackpadPinchNoiseThreshold = 0.001;
 
 Offset _dominantAxis(Offset delta) =>
     delta.dx.abs() > delta.dy.abs() ? Offset(delta.dx, 0) : Offset(0, delta.dy);
@@ -456,13 +461,21 @@ class CustomPlatformViewController
   }
 
   /// Sets the horizontal and vertical scroll delta.
-  Future<void> _setScrollDelta(double dx, double dy) async {
+  Future<void> _setScrollDelta(
+    double dx,
+    double dy, {
+    bool ctrlKey = false,
+  }) async {
     if (_isDisposed) {
       return;
     }
     assert(value.isInitialized);
     _flushCursorPos();
-    return _methodChannel.invokeMethod('setScrollDelta', [dx, dy]);
+    return _methodChannel.invokeMethod('setScrollDelta', [
+      dx,
+      dy,
+      if (ctrlKey) true,
+    ]);
   }
 
   /// Sets the surface size to the provided [size].
@@ -596,6 +609,9 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
   // lost when the native side truncates to short.
   double _scrollRemainderX = 0;
   double _scrollRemainderY = 0;
+  double _zoomRemainder = 0;
+  double _lastPanZoomScale = 1.0;
+  bool _isPinchZooming = false;
 
   // Synthetic trackpad inertia; this view bypasses Flutter Scrollable, so it
   // must continue a fast pan after the fingers lift.
@@ -902,6 +918,13 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                 onPointerCancel: (ev) {
                   _pointerKind = ev.kind;
                   if (ev.kind == PointerDeviceKind.touch) {
+                    _controller._setPointerUpdate(
+                      InAppWebViewPointerEventKind.cancel,
+                      ev.pointer,
+                      ev.localPosition,
+                      ev.size,
+                      ev.pressure,
+                    );
                     _touchPointerIsTap.remove(ev.pointer);
                     _touchDownPositions.remove(ev.pointer);
                     return;
@@ -958,11 +981,33 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                   _stopFling();
                   _scrollRemainderX = 0;
                   _scrollRemainderY = 0;
+                  _zoomRemainder = 0;
+                  _lastPanZoomScale = 1.0;
+                  _isPinchZooming = false;
                   _panVelocityTracker = VelocityTracker.withKind(
                     PointerDeviceKind.trackpad,
                   );
                 },
                 onPointerPanZoomUpdate: (ev) {
+                  if (!_isPinchZooming &&
+                      (ev.scale - 1.0).abs() > _kTrackpadPinchNoiseThreshold) {
+                    _isPinchZooming = true;
+                    _panVelocityTracker = null;
+                  }
+                  if (_isPinchZooming) {
+                    if (ev.scale.isFinite &&
+                        ev.scale > 0 &&
+                        _lastPanZoomScale > 0) {
+                      final ratio = ev.scale / _lastPanZoomScale;
+                      _lastPanZoomScale = ev.scale;
+                      if (ratio != 1.0) {
+                        _sendZoomDelta(
+                          math.log(ratio) * _kTrackpadPinchWheelScale,
+                        );
+                      }
+                    }
+                    return;
+                  }
                   _panVelocityTracker?.addPosition(ev.timeStamp, ev.pan);
                   _sendTrackpadScrollDelta(
                     _panToWheelUnits(ev.panDelta.dx),
@@ -970,9 +1015,13 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                   );
                 },
                 onPointerPanZoomEnd: (ev) {
+                  final wasPinchZooming = _isPinchZooming;
+                  _lastPanZoomScale = 1.0;
+                  _isPinchZooming = false;
+                  _zoomRemainder = 0;
                   final tracker = _panVelocityTracker;
                   _panVelocityTracker = null;
-                  if (tracker != null) {
+                  if (!wasPinchZooming && tracker != null) {
                     _startFling(tracker.getVelocity());
                   }
                 },
@@ -1056,6 +1105,16 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     // Content follows the fingers: fingers right = scroll left = negative
     // hwheel (WM_MOUSEHWHEEL positive means right, unlike the vertical axis).
     _sendScrollDelta(-delta.dx, delta.dy);
+  }
+
+  void _sendZoomDelta(double delta) {
+    _zoomRemainder += delta;
+    final flush = _zoomRemainder.truncateToDouble();
+    if (flush == 0) {
+      return;
+    }
+    _zoomRemainder -= flush;
+    _controller._setScrollDelta(0, flush, ctrlKey: true);
   }
 
   /// Starts synthetic inertia after a fast lifted pan.

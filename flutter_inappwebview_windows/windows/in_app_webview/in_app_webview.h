@@ -161,8 +161,8 @@ namespace flutter_inappwebview_plugin
     void setPointerUpdate(int32_t pointer, InAppWebViewPointerEventKind eventKind,
       double x, double y, double size, double pressure);
     void setPointerButtonState(InAppWebViewPointerEventKind kind, InAppWebViewPointerButton button);
-    void sendScroll(double offset, bool horizontal);
-    void setScrollDelta(double delta_x, double delta_y);
+    void sendScroll(double offset, bool horizontal, bool ctrlKey = false);
+    void setScrollDelta(double delta_x, double delta_y, bool ctrlKey = false);
     void requestFocus();
     // Whether the Win32 keyboard focus is inside this WebView's own input
     // window. Unlike GotFocus/LostFocus and document.hasFocus(), it stays

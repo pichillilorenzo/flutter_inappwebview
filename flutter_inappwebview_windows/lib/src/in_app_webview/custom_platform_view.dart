@@ -1396,10 +1396,11 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
           WidgetsBinding.instance.hitTestInView(result, position, viewId);
           for (final entry in result.path) {
             if (identical(entry.target, box)) return null;
+            // A TextSpan target has no render ancestors; its paragraph follows.
+            final target = entry.target;
+            if (target is! RenderObject) continue;
             final ancestors = <RenderObject>{};
-            RenderObject? ancestor = entry.target is RenderObject
-                ? entry.target as RenderObject
-                : null;
+            RenderObject? ancestor = target;
             while (ancestor != null && !identical(ancestor, box)) {
               ancestors.add(ancestor);
               ancestor = ancestor.parent;

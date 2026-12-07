@@ -96,6 +96,31 @@ void main() {
       final rules = settings['proxyRules'] as List;
       expect(rules, hasLength(2));
     });
+
+    test('a failed proxy change reaches the caller', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+        const MethodChannel(
+            'com.pichillilorenzo/flutter_inappwebview_proxycontroller'),
+        (call) async {
+          throw PlatformException(code: 'PROXY_CHANGE_FAILED');
+        },
+      );
+
+      await expectLater(
+        controller.setProxyOverride(
+          settings: ProxySettings(
+            proxyRules: [ProxyRule(url: 'http://proxy:8080')],
+          ),
+        ),
+        throwsA(isA<PlatformException>()
+            .having((e) => e.code, 'code', 'PROXY_CHANGE_FAILED')),
+      );
+      await expectLater(
+        controller.clearProxyOverride(),
+        throwsA(isA<PlatformException>()),
+      );
+    });
   });
 
   group('ProxySettings toMap/fromMap', () {

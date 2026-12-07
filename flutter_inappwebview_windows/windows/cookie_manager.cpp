@@ -110,10 +110,11 @@ namespace flutter_inappwebview_plugin
       callback(webViewEnvironment);
     }
     else {
+      // Cookies live in the shared user data folder, so the environment being replaced after a proxy change still works.
       plugin->webViewEnvironmentManager->createOrGetDefaultWebViewEnvironment([callback](WebViewEnvironment* webViewEnvironment)
         {
           callback(webViewEnvironment);
-        });
+        }, true);
     }
   }
 

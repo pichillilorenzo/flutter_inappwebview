@@ -2,6 +2,7 @@
 #define FLUTTER_INAPPWEBVIEW_PLUGIN_WEBVIEW_ENVIRONMENT_H_
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 #include <WebView2.h>
@@ -23,6 +24,8 @@ namespace flutter_inappwebview_plugin
     std::string id;
 
     std::unique_ptr<WebViewEnvironmentChannelDelegate> channelDelegate;
+    // Called after the browser process group of this environment has exited.
+    std::function<void()> onBrowserProcessExited;
 
     WebViewEnvironment(const FlutterInappwebviewWindowsPlugin* plugin, const std::string& id);
     ~WebViewEnvironment();
@@ -38,7 +41,19 @@ namespace flutter_inappwebview_plugin
     void getProcessInfos(const std::function<void(std::vector<std::shared_ptr<BrowserProcessInfo>>)> completionHandler) const;
     std::optional<std::string> getFailureReportFolderPath() const;
 
+    // Proxy browser arguments the environment was created with: WebView2 cannot change them later.
+    bool hasProxyArgs(const std::optional<std::string>& proxyServer, const std::optional<std::string>& proxyBypassList) const
+    {
+      return proxyServerArg_ == proxyServer && proxyBypassListArg_ == proxyBypassList;
+    }
+    // Whether WebView2 runtime processes of this environment are running now.
+    // Unknown (no ICoreWebView2Environment8) counts as running.
+    bool isBrowserProcessRunning() const;
+    bool canObserveBrowserProcessExit() const;
+
   private:
+    std::optional<std::string> proxyServerArg_;
+    std::optional<std::string> proxyBypassListArg_;
     wil::com_ptr<ICoreWebView2Environment> environment_;
     EventRegistrationToken processInfosChangedToken_ = { 0 };
     EventRegistrationToken browserProcessExitedToken_ = { 0 };

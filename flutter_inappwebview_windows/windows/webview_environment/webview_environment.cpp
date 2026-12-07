@@ -44,13 +44,15 @@ namespace flutter_inappwebview_plugin
 
       if (plugin->proxyManager) {
         auto proxyServer = plugin->proxyManager->getProxyServerArg();
+        auto proxyBypass = plugin->proxyManager->getProxyBypassListArg();
+        proxyServerArg_ = proxyServer;
+        proxyBypassListArg_ = proxyBypass;
         if (proxyServer.has_value()) {
           if (!browserArgs.empty()) {
             browserArgs += L" ";
           }
           browserArgs += L"--proxy-server=" + utf8_to_wide(proxyServer.value());
         }
-        auto proxyBypass = plugin->proxyManager->getProxyBypassListArg();
         if (proxyBypass.has_value()) {
           if (!browserArgs.empty()) {
             browserArgs += L" ";
@@ -147,6 +149,9 @@ namespace flutter_inappwebview_plugin
 
                     auto browserProcessExitedDetail = std::make_shared<BrowserProcessExitedDetail>(kind, processId);
                     channelDelegate->onBrowserProcessExited(std::move(browserProcessExitedDetail));
+                  }
+                  if (onBrowserProcessExited) {
+                    onBrowserProcessExited();
                   }
                   return S_OK;
                 }
@@ -318,6 +323,29 @@ namespace flutter_inappwebview_plugin
     if (completionHandler) {
       completionHandler(processInfos);
     }
+  }
+
+  bool WebViewEnvironment::isBrowserProcessRunning() const
+  {
+    if (!environment_) {
+      return false;
+    }
+    auto environment8 = environment_.try_query<ICoreWebView2Environment8>();
+    if (!environment8) {
+      return true;
+    }
+    wil::com_ptr<ICoreWebView2ProcessInfoCollection> processCollection;
+    UINT32 count = 0;
+    if (failedAndLog(environment8->GetProcessInfos(&processCollection)) || !processCollection
+      || failedAndLog(processCollection->get_Count(&count))) {
+      return true;
+    }
+    return count > 0;
+  }
+
+  bool WebViewEnvironment::canObserveBrowserProcessExit() const
+  {
+    return environment_ && environment_.try_query<ICoreWebView2Environment5>() != nullptr;
   }
 
   std::optional<std::string> WebViewEnvironment::getFailureReportFolderPath() const

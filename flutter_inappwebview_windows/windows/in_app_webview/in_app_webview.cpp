@@ -200,7 +200,7 @@ namespace flutter_inappwebview_plugin
       }
     }
     else if (plugin && plugin->webViewEnvironmentManager) {
-      // Через defaultEnvironment_ - подхватывает proxy args из ProxyManager
+      // The default environment carries the ProxyManager proxy args.
       plugin->webViewEnvironmentManager->createOrGetDefaultWebViewEnvironment([callback, completionHandler](WebViewEnvironment* defaultEnv)
         {
           if (defaultEnv && defaultEnv->getEnvironment()) {

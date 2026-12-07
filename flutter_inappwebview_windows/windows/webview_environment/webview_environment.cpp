@@ -208,7 +208,7 @@ namespace flutter_inappwebview_plugin
   void WebViewEnvironment::useTempWebView(const std::function<void(wil::com_ptr<ICoreWebView2Controller>, wil::com_ptr<ICoreWebView2>)> completionHandler) const
   {
     auto hwnd = plugin->webViewEnvironmentManager->getHWND();
-    if (!hwnd) {
+    if (!hwnd || !environment_) {
       if (completionHandler) {
         completionHandler(nullptr, nullptr);
       }

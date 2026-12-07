@@ -281,6 +281,90 @@ void main() {
       expect(clipCalls().last, isEmpty);
     });
 
+    const badgeKey = ValueKey('badge');
+    const centeredBadge = Center(
+      child: ColoredBox(
+        key: badgeKey,
+        color: Colors.black,
+        child: Padding(padding: EdgeInsets.all(8), child: Text('M')),
+      ),
+    );
+    const side = 160.0;
+    const layout = Rect.fromLTWH(40, 30, side, side);
+    for (final (description, behavior, content)
+        in <(String, HitTestBehavior, Widget)>[
+          for (final behavior in HitTestBehavior.values)
+            ('a centered text badge', behavior, centeredBadge),
+          (
+            'a foreground outline around the badge',
+            HitTestBehavior.deferToChild,
+            // One GridPaper cell draws just the four edges with a foreground painter.
+            const GridPaper(
+              interval: side,
+              divisions: 1,
+              subdivisions: 1,
+              child: centeredBadge,
+            ),
+          ),
+          (
+            'a transparent physical layer casting a shadow around the badge',
+            HitTestBehavior.deferToChild,
+            const PhysicalModel(
+              color: Colors.transparent,
+              elevation: 4,
+              child: centeredBadge,
+            ),
+          ),
+        ]) {
+      testWidgets('$description under a $behavior listener', (tester) async {
+        await pumpView(tester);
+        final view = find.byType(CustomPlatformView);
+        final overlay = Overlay.of(tester.element(view));
+        var pointerDowns = 0;
+        final entry = OverlayEntry(
+          builder: (_) => Positioned.fromRect(
+            rect: layout,
+            child: Listener(
+              behavior: behavior,
+              onPointerDown: (_) => pointerDowns++,
+              child: content,
+            ),
+          ),
+        );
+        overlay.insert(entry);
+        await tester.pump();
+        await tester.pump();
+
+        final badge = tester.getRect(find.byKey(badgeKey));
+        final blankPoint = layout.topLeft + const Offset(4, 4);
+        expect(badge.contains(blankPoint), isFalse);
+        final blankHits = tester.hitTestOnBinding(blankPoint).path;
+        expect(
+          blankHits.map((entry) => entry.target),
+          behavior == HitTestBehavior.opaque
+              ? isNot(contains(tester.renderObject(view)))
+              : contains(tester.renderObject(view)),
+        );
+        await tester.tapAt(blankPoint);
+        final listensOutsideBadge = behavior != HitTestBehavior.deferToChild;
+        expect(pointerDowns, listensOutsideBadge ? 1 : 0);
+
+        // Windows subtracts this region from its native window. Only a
+        // listener that handles the blank margin needs it cut out as well.
+        final cut = listensOutsideBadge ? layout : badge;
+        expect(hiddenCalls(), [false]);
+        expect(clipCalls(), [
+          physical(tester, cut.shift(-tester.getTopLeft(view))),
+        ]);
+
+        entry.remove();
+        entry.dispose();
+        await tester.pump();
+        await tester.pump();
+        expect(clipCalls().last, isEmpty);
+      });
+    }
+
     for (final scenario in <(String, Widget, bool)>[
       (
         'a one-pixel corner overlap',
@@ -433,20 +517,6 @@ void main() {
                 shape: RoundedRectangleBorder(),
               ),
             ),
-          ),
-        ),
-        true,
-      ),
-      (
-        'a painted label whose center is text',
-        const Positioned(
-          left: 40,
-          top: 30,
-          width: 40,
-          height: 40,
-          child: ColoredBox(
-            color: Colors.black,
-            child: Center(child: Text('label')),
           ),
         ),
         true,

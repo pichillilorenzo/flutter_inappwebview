@@ -3,9 +3,11 @@
 #include <flutter/standard_method_codec.h>
 
 #include "../in_app_webview/in_app_webview_settings.h"
+#include "../proxy_manager.h"
 #include "../utils/flutter.h"
 #include "../utils/log.h"
 #include "../utils/string.h"
+#include "../utils/timer.h"
 #include "../utils/vector.h"
 #include "webview_environment_manager.h"
 
@@ -76,26 +78,129 @@ namespace flutter_inappwebview_plugin
 
   void WebViewEnvironmentManager::createOrGetDefaultWebViewEnvironment(const std::function<void(WebViewEnvironment*)> completionHandler)
   {
-    if (defaultEnvironment_) {
-      if (completionHandler) {
-        completionHandler(defaultEnvironment_.get());
-      }
+    // The default environment is being created or replaced after a proxy change: answer once it is ready.
+    if (retiringEnvironment_ || (defaultEnvironment_ && !defaultEnvironment_->getEnvironment())) {
+      waitingForDefaultEnvironment_.push_back(completionHandler);
       return;
+    }
+
+    if (defaultEnvironment_) {
+      auto [proxyServer, proxyBypassList] = currentProxyArgs();
+      if (defaultEnvironment_->hasProxyArgs(proxyServer, proxyBypassList)) {
+        if (completionHandler) {
+          completionHandler(defaultEnvironment_.get());
+        }
+        return;
+      }
+      // Proxy changes keep this from happening; still never hand out an environment with stale proxy args.
+      if (defaultEnvironment_->isBrowserProcessRunning()) {
+        debugLog("WebViewEnvironmentManager: the default environment has stale proxy args and is still running");
+        if (completionHandler) {
+          completionHandler(nullptr);
+        }
+        return;
+      }
+      releaseEnvironment(std::move(defaultEnvironment_));
     }
 
     defaultEnvironment_ = std::make_unique<WebViewEnvironment>(plugin, "-1");
     defaultEnvironment_->create(nullptr, [this, completionHandler](HRESULT errorCode)
       {
-        if (succeededOrLog(errorCode)) {
-          if (completionHandler) {
-            completionHandler(defaultEnvironment_.get());
-          }
+        auto created = succeededOrLog(errorCode);
+        if (!created) {
+          releaseEnvironment(std::move(defaultEnvironment_));
         }
-        else if (completionHandler) {
-          defaultEnvironment_ = nullptr;
-          completionHandler(nullptr);
+        if (completionHandler) {
+          completionHandler(created ? defaultEnvironment_.get() : nullptr);
         }
+        answerWaitingRequests();
       });
+  }
+
+  void WebViewEnvironmentManager::applyProxyToDefaultEnvironment(const std::function<void(const std::optional<std::string>& error)> completionHandler)
+  {
+    if (pendingProxyChange_) {
+      completionHandler("A proxy change is already in progress");
+      return;
+    }
+
+    auto [proxyServer, proxyBypassList] = currentProxyArgs();
+    if (!defaultEnvironment_ || defaultEnvironment_->hasProxyArgs(proxyServer, proxyBypassList)) {
+      completionHandler(std::nullopt);
+      return;
+    }
+    if (!defaultEnvironment_->getEnvironment()) {
+      completionHandler("The default WebView2 environment is still being created");
+      return;
+    }
+    if (!defaultEnvironment_->isBrowserProcessRunning()) {
+      releaseEnvironment(std::move(defaultEnvironment_));
+      completionHandler(std::nullopt);
+      return;
+    }
+    if (!defaultEnvironment_->canObserveBrowserProcessExit()) {
+      completionHandler("The WebView2 runtime cannot report browser process exit, close all WebViews and restart the app");
+      return;
+    }
+
+    // WebView2 refuses another environment with different browser arguments while
+    // this browser process runs (ERROR_INVALID_STATE), so wait until it exits.
+    retiringEnvironment_ = std::move(defaultEnvironment_);
+    pendingProxyChange_ = completionHandler;
+    auto retiring = retiringEnvironment_.get();
+    retiring->onBrowserProcessExited = [this, retiring]()
+      {
+        if (retiringEnvironment_.get() != retiring) {
+          return;
+        }
+        Timer::clearTimeout(proxyChangeTimer_);
+        proxyChangeTimer_ = 0;
+        releaseEnvironment(std::move(retiringEnvironment_));
+        completeProxyChange(std::nullopt);
+      };
+    proxyChangeTimer_ = Timer::setTimeout([this]()
+      {
+        proxyChangeTimer_ = 0;
+        if (!retiringEnvironment_) {
+          return;
+        }
+        // The old browser process is still running (another WebView is open): keep using it.
+        defaultEnvironment_ = std::move(retiringEnvironment_);
+        completeProxyChange("Timed out waiting for WebViews with the previous proxy to close");
+      }, PROXY_CHANGE_TIMEOUT_MS);
+  }
+
+  std::pair<std::optional<std::string>, std::optional<std::string>> WebViewEnvironmentManager::currentProxyArgs() const
+  {
+    if (!plugin->proxyManager) {
+      return { std::nullopt, std::nullopt };
+    }
+    return { plugin->proxyManager->getProxyServerArg(), plugin->proxyManager->getProxyBypassListArg() };
+  }
+
+  void WebViewEnvironmentManager::completeProxyChange(const std::optional<std::string>& error)
+  {
+    // The caller restores its previous proxy args on error before waiting requests are answered.
+    auto completionHandler = std::move(pendingProxyChange_);
+    pendingProxyChange_ = nullptr;
+    if (completionHandler) {
+      completionHandler(error);
+    }
+    answerWaitingRequests();
+  }
+
+  void WebViewEnvironmentManager::answerWaitingRequests()
+  {
+    auto waiting = std::move(waitingForDefaultEnvironment_);
+    waitingForDefaultEnvironment_.clear();
+    for (const auto& completionHandler : waiting) {
+      createOrGetDefaultWebViewEnvironment(completionHandler);
+    }
+  }
+
+  void WebViewEnvironmentManager::releaseEnvironment(std::unique_ptr<WebViewEnvironment> environment)
+  {
+    releasedEnvironments_.push_back(std::move(environment));
   }
 
   std::optional<std::string> WebViewEnvironmentManager::getAvailableVersion(std::optional<std::string> browserExecutableFolder)
@@ -119,9 +224,14 @@ namespace flutter_inappwebview_plugin
   WebViewEnvironmentManager::~WebViewEnvironmentManager()
   {
     debugLog("dealloc WebViewEnvironmentManager");
+    Timer::clearTimeout(proxyChangeTimer_);
+    pendingProxyChange_ = nullptr;
+    waitingForDefaultEnvironment_.clear();
     webViewEnvironments.clear();
-    plugin = nullptr;
     defaultEnvironment_ = nullptr;
+    retiringEnvironment_ = nullptr;
+    releasedEnvironments_.clear();
+    plugin = nullptr;
     if (hwnd_) {
       DestroyWindow(hwnd_);
     }

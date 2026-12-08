@@ -25,6 +25,7 @@ part 'platform_proxy_controller.g.dart';
     IOSPlatform(),
     MacOSPlatform(),
     LinuxPlatform(),
+    WindowsPlatform(),
   ],
 )
 @immutable
@@ -75,6 +76,15 @@ class PlatformProxyControllerCreationParams {
       apiName: 'WebKitNetworkProxySettings',
       apiUrl:
           'https://wpewebkit.org/reference/stable/wpe-webkit-2.0/struct.NetworkProxySettings.html',
+    ),
+    WindowsPlatform(
+      apiName: 'WebView2 --proxy-server',
+      apiUrl:
+          'https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions',
+      note:
+          'Proxy is set via --proxy-server browser argument when creating WebView2 environment. '
+          'Changing the proxy recreates the default WebView2 environment. '
+          'Explicit WebViewEnvironment instances take the proxy at creation and are not recreated.',
     ),
   ],
 )
@@ -158,6 +168,16 @@ abstract class PlatformProxyController extends PlatformInterface {
         apiUrl:
             'https://wpewebkit.org/reference/stable/wpe-webkit-2.0/method.NetworkSession.set_proxy_settings.html',
       ),
+      WindowsPlatform(
+        apiName: 'WebView2 --proxy-server',
+        apiUrl:
+            'https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions',
+        note:
+            'The default WebView2 environment is recreated with the new --proxy-server argument. '
+            'WebViews using the previous proxy must be closed first: the call waits up to 5 seconds '
+            'for them, then fails and keeps the previous proxy. WebViews created meanwhile wait for the result. '
+            'Runtimes without ICoreWebView2Environment8 cannot tell an idle environment, so there the change fails unless a browser process exits within the wait.',
+      ),
     ],
   )
   Future<void> setProxyOverride({required ProxySettings settings}) {
@@ -196,6 +216,14 @@ abstract class PlatformProxyController extends PlatformInterface {
         apiName: 'webkit_network_session_set_proxy_settings',
         apiUrl:
             'https://wpewebkit.org/reference/stable/wpe-webkit-2.0/method.NetworkSession.set_proxy_settings.html',
+      ),
+      WindowsPlatform(
+        apiName: 'WebView2 --proxy-server',
+        apiUrl:
+            'https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions',
+        note:
+            'Recreates the default WebView2 environment without a proxy, '
+            'with the same waiting and failure rules as setProxyOverride.',
       ),
     ],
   )
@@ -250,6 +278,7 @@ abstract class PlatformProxyController extends PlatformInterface {
       apiUrl:
           'https://wpewebkit.org/reference/stable/wpe-webkit-2.0/struct.NetworkProxySettings.html',
     ),
+    WindowsPlatform(),
   ],
 )
 @ExchangeableObject(copyMethod: true)
@@ -268,6 +297,10 @@ class ProxySettings_ {
             'https://wpewebkit.org/reference/stable/wpe-webkit-2.0/ctor.NetworkProxySettings.new.html',
         note:
             'Mapped to ignore_hosts; bypass rules are passed as host patterns to WebKitNetworkProxySettings.',
+      ),
+      WindowsPlatform(
+        note:
+            'Mapped to --proxy-bypass-list browser argument.',
       ),
     ],
   )
@@ -293,6 +326,7 @@ class ProxySettings_ {
       IOSPlatform(),
       MacOSPlatform(),
       LinuxPlatform(),
+      WindowsPlatform(),
     ],
   )
   List<ProxyRule_> proxyRules;

@@ -5,6 +5,7 @@
 #include "utils/flutter.h"
 #include "utils/log.h"
 #include "utils/string.h"
+#include "webview_environment/webview_environment_manager.h"
 
 namespace flutter_inappwebview_plugin
 {
@@ -130,21 +131,48 @@ namespace flutter_inappwebview_plugin
       if (arguments && fl_map_contains_not_null(*arguments, "settings")) {
         auto settingsMap = std::get<flutter::EncodableMap>(arguments->at(make_fl_value("settings")));
         ProxySettings settings(settingsMap);
-        proxyServerArg_ = settings.toProxyServerArg();
-        proxyBypassListArg_ = settings.toProxyBypassListArg();
-        result->Success(true);
+        applyProxyArgs(settings.toProxyServerArg(), settings.toProxyBypassListArg(), std::move(result));
       } else {
         result->Success(false);
       }
     }
     else if (string_equals(methodName, "clearProxyOverride")) {
-      proxyServerArg_ = std::nullopt;
-      proxyBypassListArg_ = std::nullopt;
-      result->Success(true);
+      applyProxyArgs(std::nullopt, std::nullopt, std::move(result));
     }
     else {
       result->NotImplemented();
     }
+  }
+
+  void ProxyManager::applyProxyArgs(const std::optional<std::string>& proxyServerArg,
+    const std::optional<std::string>& proxyBypassListArg,
+    std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result)
+  {
+    if (!plugin || !plugin->webViewEnvironmentManager) {
+      proxyServerArg_ = proxyServerArg;
+      proxyBypassListArg_ = proxyBypassListArg;
+      result->Success(true);
+      return;
+    }
+
+    auto previousProxyServerArg = proxyServerArg_;
+    auto previousProxyBypassListArg = proxyBypassListArg_;
+    proxyServerArg_ = proxyServerArg;
+    proxyBypassListArg_ = proxyBypassListArg;
+
+    // A failed change leaves everything as it was: callers treat an error as "the old proxy is still active".
+    auto result_ = std::shared_ptr<flutter::MethodResult<flutter::EncodableValue>>(std::move(result));
+    plugin->webViewEnvironmentManager->applyProxyToDefaultEnvironment(
+      [this, result_, previousProxyServerArg, previousProxyBypassListArg](const std::optional<std::string>& error)
+      {
+        if (error.has_value()) {
+          proxyServerArg_ = previousProxyServerArg;
+          proxyBypassListArg_ = previousProxyBypassListArg;
+          result_->Error("PROXY_CHANGE_FAILED", error.value());
+          return;
+        }
+        result_->Success(true);
+      });
   }
 
   ProxyManager::~ProxyManager()

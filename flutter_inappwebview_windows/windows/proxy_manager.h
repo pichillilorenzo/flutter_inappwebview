@@ -54,6 +54,10 @@ namespace flutter_inappwebview_plugin
   private:
     std::optional<std::string> proxyServerArg_;
     std::optional<std::string> proxyBypassListArg_;
+
+    void applyProxyArgs(const std::optional<std::string>& proxyServerArg,
+      const std::optional<std::string>& proxyBypassListArg,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
   };
 }
 

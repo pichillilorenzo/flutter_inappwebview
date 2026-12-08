@@ -83,7 +83,8 @@ class PlatformProxyControllerCreationParams {
           'https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions',
       note:
           'Proxy is set via --proxy-server browser argument when creating WebView2 environment. '
-          'Must be set before WebView creation; runtime changes require recreating the environment.',
+          'Changing the proxy recreates the default WebView2 environment. '
+          'Explicit WebViewEnvironment instances take the proxy at creation and are not recreated.',
     ),
   ],
 )
@@ -172,7 +173,10 @@ abstract class PlatformProxyController extends PlatformInterface {
         apiUrl:
             'https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions',
         note:
-            'Stores proxy settings for subsequent WebView2 environment creation via --proxy-server argument.',
+            'The default WebView2 environment is recreated with the new --proxy-server argument. '
+            'WebViews using the previous proxy must be closed first: the call waits up to 5 seconds '
+            'for them, then fails and keeps the previous proxy. WebViews created meanwhile wait for the result. '
+            'Runtimes without ICoreWebView2Environment8 cannot tell an idle environment, so there the change fails unless a browser process exits within the wait.',
       ),
     ],
   )
@@ -217,7 +221,9 @@ abstract class PlatformProxyController extends PlatformInterface {
         apiName: 'WebView2 --proxy-server',
         apiUrl:
             'https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions',
-        note: 'Clears stored proxy settings.',
+        note:
+            'Recreates the default WebView2 environment without a proxy, '
+            'with the same waiting and failure rules as setProxyOverride.',
       ),
     ],
   )

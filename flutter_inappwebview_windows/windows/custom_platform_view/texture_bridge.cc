@@ -1,6 +1,7 @@
 #include "texture_bridge.h"
 
 #include <windows.foundation.h>
+#include <wrl/ftm.h>
 
 #include <algorithm>
 #include <atomic>
@@ -14,15 +15,36 @@ namespace flutter_inappwebview_plugin
 {
   const int kNumBuffers = 1;
 
+  class TextureBridge::CaptureLock {
+  public:
+    explicit CaptureLock(TextureBridge* bridge)
+      : bridge_(bridge), lock_(bridge->mutex_) {}
+    ~CaptureLock()
+    {
+      std::vector<winrt::com_ptr<ABI::Windows::Foundation::IClosable>> retired;
+      retired.swap(bridge_->retired_capture_);
+      lock_.unlock();
+      for (const auto& closable : retired) {
+        closable->Close();
+      }
+    }
+
+  private:
+    TextureBridge* bridge_;
+    std::unique_lock<std::mutex> lock_;
+  };
+
   TextureBridge::TextureBridge(GraphicsContext* graphics_context,
     ABI::Windows::UI::Composition::IVisual* visual)
     : graphics_context_(graphics_context),
+      frame_arrived_gate_(std::make_shared<FrameArrivedGate>()),
       hidden_trim_(
         [](std::function<void()> callback, uint32_t delay) {
           return Timer::setTimeout(std::move(callback), delay);
         },
         [](DelayedTextureTrim::TimerId id) { Timer::clearTimeout(id); })
   {
+    frame_arrived_gate_->bridge = this;
     capture_item_ =
       graphics_context_->CreateGraphicsCaptureItemFromVisual(visual);
     assert(capture_item_);
@@ -48,7 +70,12 @@ namespace flutter_inappwebview_plugin
 
   void TextureBridge::Shutdown()
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    {
+      // The handler takes the gate before |mutex_|; so must this.
+      const std::lock_guard<std::mutex> gate_lock(frame_arrived_gate_->mutex);
+      frame_arrived_gate_->bridge = nullptr;
+    }
+    const CaptureLock lock(this);
     StopInternal();
     if (capture_item_) {
       capture_item_->remove_Closed(on_closed_token_);
@@ -92,7 +119,7 @@ namespace flutter_inappwebview_plugin
 
   bool TextureBridge::Start()
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const CaptureLock lock(this);
     if (is_running_ || !capture_item_) {
       return false;
     }
@@ -108,7 +135,7 @@ namespace flutter_inappwebview_plugin
 
   void TextureBridge::SetCaptureSuspended(bool suspended)
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const CaptureLock lock(this);
     if (capture_suspended_ == suspended) {
       return;
     }
@@ -137,25 +164,42 @@ namespace flutter_inappwebview_plugin
     ABI::Windows::Graphics::SizeInt32 size;
     capture_item_->get_Size(&size);
 
-    frame_pool_ = graphics_context_->CreateCaptureFramePool(
+    // Off the UI thread: copying a frame can wait seconds for the D3D lock
+    // held by Flutter's raster thread (WARP, Otzaria/otzaria#6934).
+    frame_pool_ = graphics_context_->CreateFreeThreadedCaptureFramePool(
       graphics_context_->device(),
       static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
         kPixelFormat),
       kNumBuffers, size);
     if (!frame_pool_) {
+      frame_pool_ = graphics_context_->CreateCaptureFramePool(
+        graphics_context_->device(),
+        static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
+          kPixelFormat),
+        kNumBuffers, size);
+    }
+    if (!frame_pool_) {
       return false;
     }
     pool_size_ = size;
 
+    // Agile (FtmBase): a plain WRL delegate is marshaled back to this
+    // thread, and the free-threaded pool then delivers no frames.
     frame_pool_->add_FrameArrived(
-      Microsoft::WRL::Callback<ABI::Windows::Foundation::ITypedEventHandler<
+      Microsoft::WRL::Callback<Microsoft::WRL::Implements<
+      Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+      ABI::Windows::Foundation::ITypedEventHandler<
       ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool*,
-      IInspectable*>>(
-        [this](ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool*
-          pool,
+      IInspectable*>,
+      Microsoft::WRL::FtmBase>>(
+        [gate = frame_arrived_gate_](
+          ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool* pool,
           IInspectable* args) -> HRESULT
         {
-          OnFrameArrived();
+          const std::lock_guard<std::mutex> gate_lock(gate->mutex);
+          if (gate->bridge) {
+            gate->bridge->OnFrameArrived();
+          }
           return S_OK;
         })
       .Get(),
@@ -186,13 +230,13 @@ namespace flutter_inappwebview_plugin
       auto closable =
         capture_session_.try_as<ABI::Windows::Foundation::IClosable>();
       assert(closable);
-      closable->Close();
+      retired_capture_.push_back(std::move(closable));
       capture_session_ = nullptr;
     }
     if (frame_pool_) {
       if (auto closable =
         frame_pool_.try_as<ABI::Windows::Foundation::IClosable>()) {
-        closable->Close();
+        retired_capture_.push_back(std::move(closable));
       }
       frame_pool_ = nullptr;
     }
@@ -200,7 +244,7 @@ namespace flutter_inappwebview_plugin
 
   void TextureBridge::Stop()
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    const CaptureLock lock(this);
     StopInternal();
   }
 
@@ -267,7 +311,8 @@ namespace flutter_inappwebview_plugin
       }
     }
 
-    if (needs_update_) {
+    // exchange: a resize notified during this block must not be lost.
+    if (needs_update_.exchange(false)) {
       ABI::Windows::Graphics::SizeInt32 size;
       capture_item_->get_Size(&size);
       // A resize that ended at the pool's size needs no new buffers.
@@ -279,7 +324,6 @@ namespace flutter_inappwebview_plugin
           kNumBuffers, size);
         pool_size_ = size;
       }
-      needs_update_ = false;
     }
 
     if (has_frame && frame_available_) {
@@ -314,7 +358,7 @@ namespace flutter_inappwebview_plugin
 
   void TextureBridge::NotifySurfaceSizeChanged()
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
+    // Atomic, not |mutex_|: a frame copy may hold that lock for seconds.
     needs_update_ = true;
   }
 

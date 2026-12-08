@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -83,6 +84,19 @@ namespace flutter_inappwebview_plugin
 
     EventRegistrationToken on_closed_token_ = {};
     EventRegistrationToken on_frame_arrived_token_ = {};
+
+    // FrameArrived may run on a capture worker thread. Shutdown clears |bridge|
+    // under |mutex| so no handler can still enter a destroyed bridge.
+    struct FrameArrivedGate {
+      std::mutex mutex;
+      TextureBridge* bridge = nullptr;
+    };
+    std::shared_ptr<FrameArrivedGate> frame_arrived_gate_;
+    // Closed only after |mutex_| is released: closing may wait for a
+    // FrameArrived handler that is itself waiting for |mutex_|.
+    std::vector<winrt::com_ptr<ABI::Windows::Foundation::IClosable>>
+      retired_capture_;
+    class CaptureLock;
 
     virtual void StopInternal();
     // Called under |mutex_| after a suspend closed the capture session.

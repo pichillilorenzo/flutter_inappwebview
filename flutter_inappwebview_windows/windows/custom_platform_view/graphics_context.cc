@@ -1,5 +1,7 @@
 #include "graphics_context.h"
 
+#include <d3d11_4.h>
+
 #include "util/d3dutil.h"
 #include "util/direct3d11.interop.h"
 
@@ -13,6 +15,10 @@ namespace flutter_inappwebview_plugin
     }
 
     device_->GetImmediateContext(device_context_.put());
+    // Capture worker threads use this device too (free-threaded frame pool).
+    if (const auto multithread = device_.try_as<ID3D11Multithread>()) {
+      multithread->SetMultithreadProtected(TRUE);
+    }
     if (FAILED(CreateDirect3D11DeviceFromDXGIDevice(
       device_.try_as<IDXGIDevice>().get(),
       (IInspectable**)device_winrt_.put()))) {

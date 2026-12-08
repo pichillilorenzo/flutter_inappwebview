@@ -170,6 +170,10 @@ class TextureBridge {
   virtual void OnCaptureSuspended() {}
   virtual bool TrimHiddenResources(std::vector<winrt::com_ptr<ID3D11Texture2D>>&);
   virtual bool AcceptFrame(const winrt::com_ptr<ID3D11Texture2D>&) { return true; }
+  struct CaptureLock {
+    explicit CaptureLock(TextureBridge* bridge) : lock(bridge->mutex_) {}
+    std::lock_guard<std::mutex> lock;
+  };
   bool StartCapture() { ++capture_starts; return capture_open = !fail_capture; }
   void StopCapture() { capture_open = false; }
   void ScheduleHiddenTrim();

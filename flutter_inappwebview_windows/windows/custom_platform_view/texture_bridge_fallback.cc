@@ -33,6 +33,9 @@ namespace flutter_inappwebview_plugin
       return;
     }
 
+    // Several WebViews share one immediate context.
+    const std::lock_guard<std::mutex> context_lock(
+      graphics_context_->device_context_mutex());
     auto device_context = graphics_context_->d3d_device_context();
     auto staging_texture = staging_texture_.get();
 

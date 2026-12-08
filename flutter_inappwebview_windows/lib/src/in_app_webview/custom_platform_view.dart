@@ -1379,6 +1379,26 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     return true;
   }
 
+  /// A paragraph hit also puts its layout ancestors on the path. Their full
+  /// bounds only cover the view if they take input or have a known fill.
+  static bool _coversTextHit(BoxHitTestEntry entry) {
+    final box = entry.target;
+    // Flutter already transformed this position. Its self-hit hook distinguishes
+    // a custom box that takes input from one that only hit a child.
+    // ignore: invalid_use_of_protected_member
+    if (box.hitTestSelf(entry.localPosition)) return true;
+    return switch (box) {
+      RenderProxyBoxWithHitTestBehavior(:final behavior) =>
+        behavior == HitTestBehavior.translucent,
+      RenderDecoratedBox(:final decoration) =>
+        (decoration is BoxDecoration || decoration is ShapeDecoration) &&
+            _paints(decoration),
+      RenderPhysicalModel(:final color) ||
+      RenderPhysicalShape(:final color) => color.a > 0,
+      _ => false,
+    };
+  }
+
   /// Global rects of Flutter content painted over the view, or null when the
   /// window has to hide entirely. Probes overlapping render bounds instead of
   /// a grid that misses small menus; custom hit shapes may need explicit pause.
@@ -1396,15 +1416,27 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
           WidgetsBinding.instance.hitTestInView(result, position, viewId);
           for (final entry in result.path) {
             if (identical(entry.target, box)) return null;
+            // A TextSpan target has no render ancestors; its paragraph follows.
+            final target = entry.target;
+            if (target is! RenderObject) continue;
             final ancestors = <RenderObject>{};
-            RenderObject? ancestor = entry.target is RenderObject
-                ? entry.target as RenderObject
-                : null;
+            RenderObject? ancestor = target;
             while (ancestor != null && !identical(ancestor, box)) {
               ancestors.add(ancestor);
               ancestor = ancestor.parent;
             }
-            if (ancestor == null) return ancestors;
+            if (ancestor != null) continue;
+            if (target is RenderParagraph || target is RenderEditable) {
+              return {
+                target,
+                for (final hit in result.path)
+                  if (hit is BoxHitTestEntry &&
+                      ancestors.contains(hit.target) &&
+                      _coversTextHit(hit))
+                    hit.target,
+              };
+            }
+            return ancestors;
           }
           // Preserve the conservative fallback when the view is not hit at all.
           return <RenderObject>{};

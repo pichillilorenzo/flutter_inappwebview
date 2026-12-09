@@ -7,6 +7,7 @@ int main() {
   using namespace flutter_inappwebview_plugin::test::native_focus_test;
   try {
     focusInsideHostOnly();
+    releaseFocusReturnsItToTheFlutterView();
   }
   catch (const std::exception& error) {
     std::cerr << "native focus tests failed: " << error.what() << '\n';

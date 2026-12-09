@@ -14,6 +14,7 @@ namespace flutter_inappwebview_plugin
   class GraphicsContext {
   public:
     GraphicsContext(rx::RoHelper* rohelper);
+    GraphicsContext(rx::RoHelper* rohelper, winrt::com_ptr<ID3D11Device> device);
 
     inline bool IsValid() const { return valid_; }
 

@@ -37,6 +37,7 @@ namespace flutter_inappwebview_plugin
       return false;
     }
     if (!spare_ || spare_->width != width || spare_->height != height) {
+      spare_.reset();
       try {
         spare_ = std::make_shared<PixelFrame>(width, height);
       }
@@ -141,11 +142,12 @@ namespace flutter_inappwebview_plugin
       std::shared_ptr<PixelFrame> frame;
       FlutterDesktopPixelBuffer descriptor;
     };
-    auto* lease = new (std::nothrow) Lease{ std::move(frame), {} };
+    auto* lease = new (std::nothrow) Lease{};
     if (!lease) {
       frame->readers.fetch_sub(1, std::memory_order_release);
       return nullptr;
     }
+    lease->frame = std::move(frame);
     lease->descriptor.width = lease->frame->width;
     lease->descriptor.height = lease->frame->height;
     lease->descriptor.buffer = reinterpret_cast<const uint8_t*>(lease->frame->pixels.get());

@@ -1,4 +1,5 @@
 // Included after the extracted production definitions by test_hidden_texture_trim.py.
+#include <future>
 #include <thread>
 
 namespace flutter_inappwebview_plugin {
@@ -262,6 +263,21 @@ void CpuOwnsCapturedPixelsAndLeasesOutliveTheBridge() {
   release_remaining.join();
 }
 
+void RepeatedResizeDoesNotWaitForAnActiveCapture() {
+  GraphicsContext context;
+  TextureBridgeGpu bridge(&context, nullptr);
+  Require(bridge.Start(), "Initial capture failed");
+  std::unique_lock<std::mutex> capture_lock(bridge.mutex_);
+  std::promise<bool> start_result;
+  auto completed = start_result.get_future();
+  std::thread owner([&] { start_result.set_value(bridge.Start()); });
+  const auto status = completed.wait_for(std::chrono::seconds(2));
+  capture_lock.unlock();
+  owner.join();
+  Require(status == std::future_status::ready && !completed.get() &&
+    bridge.capture_starts == 1, "Resize waited for the capture worker or started another pool");
+}
+
 void HiddenStartRepeatedHideAndStopUseProductionScheduling() {
   GraphicsContext context;
   TextureBridgeGpu bridge(&context, nullptr);
@@ -293,8 +309,9 @@ int main() {
     GpuPublishesFirstResumedFrameEvenWhenItsPixelsMatch();
     CpuStagingTrimPreservesConsumerAndRecoversAtCurrentSize();
     CpuOwnsCapturedPixelsAndLeasesOutliveTheBridge();
+    RepeatedResizeDoesNotWaitForAnActiveCapture();
     HiddenStartRepeatedHideAndStopUseProductionScheduling();
-    std::cout << "8 production bridge lifecycle/ownership tests passed (platform doubles)\n";
+    std::cout << "9 production bridge lifecycle/ownership tests passed (platform doubles)\n";
     return 0;
   }
   catch (const std::exception& error) {

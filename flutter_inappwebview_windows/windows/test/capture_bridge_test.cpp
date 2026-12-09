@@ -9,6 +9,7 @@
 #include <chrono>
 #include <iostream>
 
+#include "custom_platform_view/util/d3dutil.h"
 #include "utils/defer.h"
 
 #ifdef HAVE_FLUTTER_D3D_TEXTURE
@@ -103,7 +104,9 @@ bool PumpUntil(Predicate ready, std::chrono::milliseconds timeout) {
   return ready();
 }
 
-TEST(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
+class CaptureBridge : public testing::TestWithParam<bool> {};
+
+TEST_P(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
   rx::RoHelper ro(RO_INIT_SINGLETHREADED);
   ASSERT_TRUE(ro.WinRtAvailable());
   if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
@@ -113,7 +116,30 @@ TEST(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
   const DispatcherQueueOptions options{sizeof(DispatcherQueueOptions),
                                        DQTYPE_THREAD_CURRENT, DQTAT_COM_STA};
   ASSERT_HRESULT_SUCCEEDED(ro.CreateDispatcherQueueController(options, queue.put()));
-  GraphicsContext graphics(&ro);
+  const auto shutdown_queue = defer(nullptr, [&](void*) {
+    using namespace ABI::Windows::Foundation;
+    winrt::com_ptr<IAsyncAction> action;
+    ASSERT_HRESULT_SUCCEEDED(queue->ShutdownQueueAsync(action.put()));
+    auto info = action.try_as<IAsyncInfo>();
+    ASSERT_TRUE(info);
+    AsyncStatus status = AsyncStatus::Started;
+    HRESULT hr = S_OK;
+    ASSERT_TRUE(PumpUntil([&] {
+      hr = info->get_Status(&status);
+      return FAILED(hr) || status != AsyncStatus::Started;
+    }, 8s)) << "Dispatcher queue shutdown timed out";
+    ASSERT_HRESULT_SUCCEEDED(hr);
+    EXPECT_EQ(AsyncStatus::Completed, status);
+  });
+  std::optional<GraphicsContext> graphics_context;
+  if (GetParam()) {
+    winrt::com_ptr<ID3D11Device> warp;
+    ASSERT_HRESULT_SUCCEEDED(CreateD3DDevice(D3D_DRIVER_TYPE_WARP, warp));
+    graphics_context.emplace(&ro, std::move(warp));
+  } else {
+    graphics_context.emplace(&ro);
+  }
+  auto& graphics = *graphics_context;
   ASSERT_TRUE(graphics.IsValid());
   auto context = graphics.d3d_device_context();
   winrt::com_ptr<ID3D11Multithread> multithread;
@@ -181,6 +207,9 @@ TEST(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
   brush.Color(Color{255, 0, 0, 0});
   EXPECT_FALSE(PumpUntil([&] { return frames.load() != stopped_count; }, 150ms));
 }
+
+INSTANTIATE_TEST_SUITE_P(Direct3D, CaptureBridge, testing::Bool(),
+    [](const testing::TestParamInfo<bool>& p) { return p.param ? "Warp" : "Default"; });
 
 }  // namespace
 }  // namespace flutter_inappwebview_plugin

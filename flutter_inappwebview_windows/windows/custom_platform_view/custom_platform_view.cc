@@ -219,6 +219,10 @@ namespace flutter_inappwebview_plugin
   CustomPlatformView::~CustomPlatformView()
   {
     debugLog("dealloc CustomPlatformView");
+    // Flutter's messenger owns the callbacks beyond either channel object's
+    // lifetime. In particular, keep-alive reattachment retires this texture id.
+    method_channel_->SetMethodCallHandler(nullptr);
+    event_channel_->SetStreamHandler(nullptr);
     if (view) {
       view->onVisibilityChanged(nullptr);
       view->onCursorChanged(nullptr);

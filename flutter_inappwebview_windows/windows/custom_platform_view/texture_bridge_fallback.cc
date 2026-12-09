@@ -1,6 +1,7 @@
 #include "texture_bridge_fallback.h"
 
 #include <iostream>
+#include <new>
 
 #include "util/direct3d11.interop.h"
 #include "util/swizzle.h"
@@ -15,81 +16,65 @@ namespace flutter_inappwebview_plugin
 
   TextureBridgeFallback::~TextureBridgeFallback()
   {
-    Stop();
-    const std::lock_guard<std::mutex> lock(buffer_mutex_);
+    Shutdown();
   }
 
-  void TextureBridgeFallback::ProcessFrame(
-    winrt::com_ptr<ID3D11Texture2D> src_texture)
+  bool TextureBridgeFallback::AcceptFrame(
+    const winrt::com_ptr<ID3D11Texture2D>& frame)
   {
-    D3D11_TEXTURE2D_DESC desc;
-    src_texture->GetDesc(&desc);
+    // Once a slot is spare no new consumer can lease it. Skip this frame if
+    // Flutter still owns the old pixels; never wait for a raster callback.
+    if (spare_ && spare_->readers.load(std::memory_order_acquire) != 0) {
+      return false;
+    }
 
-    const auto width = desc.Width;
-    const auto height = desc.Height;
-
+    D3D11_TEXTURE2D_DESC desc = {};
+    frame->GetDesc(&desc);
+    const size_t width = desc.Width;
+    const size_t height = desc.Height;
     bool is_exact_size;
-    if (!EnsureStagingTexture(width, height, is_exact_size)) {
-      return;
+    if (!EnsureStagingTexture(desc.Width, desc.Height, is_exact_size)) {
+      return false;
     }
-
-    // Several WebViews share one immediate context.
-    const std::lock_guard<std::mutex> context_lock(
-      graphics_context_->device_context_mutex());
-    auto device_context = graphics_context_->d3d_device_context();
-    auto staging_texture = staging_texture_.get();
-
-    if (is_exact_size) {
-      device_context->CopyResource(staging_texture, src_texture.get());
-    }
-    else {
-      D3D11_BOX client_box;
-      client_box.top = 0;
-      client_box.left = 0;
-      client_box.right = width;
-      client_box.bottom = height;
-      client_box.front = 0;
-      client_box.back = 1;
-      device_context->CopySubresourceRegion(staging_texture, 0, 0, 0, 0,
-        src_texture.get(), 0, &client_box);
-    }
-
-    D3D11_MAPPED_SUBRESOURCE mappedResource;
-    if (!SUCCEEDED(device_context->Map(staging_texture, 0, D3D11_MAP_READ, 0,
-      &mappedResource))) {
-      return;
-    }
-
-    {
-      const std::lock_guard<std::mutex> lock(buffer_mutex_);
-      if (!pixel_buffer_ || pixel_buffer_->width != width ||
-        pixel_buffer_->height != height) {
-        if (!pixel_buffer_) {
-          pixel_buffer_ = std::make_unique<FlutterDesktopPixelBuffer>();
-          pixel_buffer_->release_context = &buffer_mutex_;
-          // Gets invoked after the FlutterDesktopPixelBuffer's
-          // backing buffer has been uploaded.
-          pixel_buffer_->release_callback = [](void* opaque)
-            {
-              auto mutex = reinterpret_cast<std::mutex*>(opaque);
-              // Gets locked just before |CopyPixelBuffer| returns.
-              mutex->unlock();
-            };
-        }
-        pixel_buffer_->width = width;
-        pixel_buffer_->height = height;
-        const auto size = width * height * 4;
-        backing_pixel_buffer_.reset(new uint8_t[size]);
-        pixel_buffer_->buffer = backing_pixel_buffer_.get();
+    if (!spare_ || spare_->width != width || spare_->height != height) {
+      try {
+        spare_ = std::make_shared<PixelFrame>(width, height);
       }
-
-      const auto src_pitch_in_pixels = mappedResource.RowPitch / 4;
-      RGBA_to_BGRA(reinterpret_cast<uint32_t*>(backing_pixel_buffer_.get()),
-        static_cast<const uint32_t*>(mappedResource.pData), height,
-        src_pitch_in_pixels, width);
+      catch (const std::bad_alloc&) {
+        return false;
+      }
     }
 
-    device_context->Unmap(staging_texture, 0);
+    // WGC owns the source surface only until this capture frame is returned.
+    // Finish readback here; Flutter's raster callback never touches the pool.
+    auto context = graphics_context_->d3d_device_context();
+    auto staging = staging_texture_.get();
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    {
+      const std::lock_guard<std::mutex> lock(graphics_context_->device_context_mutex());
+      if (is_exact_size) {
+        context->CopyResource(staging, frame.get());
+      }
+      else {
+        const D3D11_BOX region = { 0, 0, 0, desc.Width, desc.Height, 1 };
+        context->CopySubresourceRegion(staging, 0, 0, 0, 0, frame.get(), 0, &region);
+      }
+      if (FAILED(context->Map(staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+        return false;
+      }
+    }
+    // The mapped resource belongs to this bridge. Other views may submit
+    // commands to their own resources while its pixels are converted.
+    RGBA_to_BGRA(spare_->pixels.get(), static_cast<const uint32_t*>(mapped.pData),
+      static_cast<int>(height), static_cast<int>(mapped.RowPitch / 4),
+      static_cast<int>(width));
+    {
+      const std::lock_guard<std::mutex> lock(graphics_context_->device_context_mutex());
+      context->Unmap(staging, 0);
+    }
+    const std::lock_guard<std::mutex> lock(published_mutex_);
+    published_.swap(spare_);
+    return true;
   }
 
   bool TextureBridgeFallback::EnsureStagingTexture(uint32_t width,
@@ -131,8 +116,8 @@ namespace flutter_inappwebview_plugin
   bool TextureBridgeFallback::TrimHiddenResources(
     std::vector<winrt::com_ptr<ID3D11Texture2D>>& retired)
   {
-    // Flutter holds |backing_pixel_buffer_|, never this readback texture.
-    // Keep the last pixels and their release callback available while hidden.
+    // The last published frame remains readable while hidden.
+    spare_.reset();
     if (staging_texture_) {
       retired.push_back(std::move(staging_texture_));
       staging_texture_size_ = { 0, 0 };
@@ -141,25 +126,46 @@ namespace flutter_inappwebview_plugin
   }
 
   const FlutterDesktopPixelBuffer* TextureBridgeFallback::CopyPixelBuffer(
-    size_t width, size_t height)
+    size_t, size_t)
   {
-    const std::lock_guard<std::mutex> lock(mutex_);
-
-    if (!is_running_) {
+    std::shared_ptr<PixelFrame> frame;
+    {
+      const std::lock_guard<std::mutex> lock(published_mutex_);
+      if (!is_running_ || !published_) {
+        return nullptr;
+      }
+      frame = published_;
+      frame->readers.fetch_add(1, std::memory_order_relaxed);
+    }
+    struct Lease {
+      std::shared_ptr<PixelFrame> frame;
+      FlutterDesktopPixelBuffer descriptor;
+    };
+    auto* lease = new (std::nothrow) Lease{ std::move(frame), {} };
+    if (!lease) {
+      frame->readers.fetch_sub(1, std::memory_order_release);
       return nullptr;
     }
+    lease->descriptor.width = lease->frame->width;
+    lease->descriptor.height = lease->frame->height;
+    lease->descriptor.buffer = reinterpret_cast<const uint8_t*>(lease->frame->pixels.get());
+    lease->descriptor.release_context = lease;
+    lease->descriptor.release_callback = [](void* opaque) {
+      const std::unique_ptr<Lease> held(static_cast<Lease*>(opaque));
+      // Synchronize Flutter's last read with the producer's reuse check.
+      held->frame->readers.fetch_sub(1, std::memory_order_release);
+    };
+    return &lease->descriptor;
+  }
 
-    if (last_frame_) {
-      ProcessFrame(last_frame_);
+  void TextureBridgeFallback::StopInternal()
+  {
+    TextureBridge::StopInternal();
+    std::shared_ptr<PixelFrame> retired;
+    {
+      const std::lock_guard<std::mutex> lock(published_mutex_);
+      retired.swap(published_);
     }
-
-    auto buffer = pixel_buffer_.get();
-    // Only lock the mutex if the buffer is not null
-    // (to ensure the release callback gets called)
-    if (buffer) {
-      // Gets unlocked in the FlutterDesktopPixelBuffer's release callback.
-      buffer_mutex_.lock();
-    }
-    return buffer;
+    spare_.reset();
   }
 }

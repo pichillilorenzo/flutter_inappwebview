@@ -69,7 +69,6 @@ public:
   POINT widgetOffset_{};
   POINT lastCursorPos_{};
   bool hostWindowPlaced_ = false;
-  std::function<void(size_t, size_t)> surfaceSizeChangedCallback_;
   struct { int state() const { return 0; } } virtualKeys_;
   void syncHostWindowVisibility() {}
   void notifyParentWindowMoved() {}

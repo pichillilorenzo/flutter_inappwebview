@@ -4,9 +4,8 @@
 #include <wrl/ftm.h>
 
 #include <algorithm>
-#include <atomic>
-#include <cassert>
 #include <iostream>
+#include <utility>
 
 #include "util/direct3d11.interop.h"
 #include "../utils/timer.h"
@@ -15,18 +14,28 @@ namespace flutter_inappwebview_plugin
 {
   const int kNumBuffers = 1;
 
+  void TextureBridge::Capture::Close()
+  {
+    if (pool && frame_arrived_token) {
+      pool->remove_FrameArrived(*frame_arrived_token);
+    }
+    if (auto closable = session.try_as<ABI::Windows::Foundation::IClosable>()) {
+      closable->Close();
+    }
+    if (auto closable = pool.try_as<ABI::Windows::Foundation::IClosable>()) {
+      closable->Close();
+    }
+  }
+
   class TextureBridge::CaptureLock {
   public:
     explicit CaptureLock(TextureBridge* bridge)
       : bridge_(bridge), lock_(bridge->mutex_) {}
     ~CaptureLock()
     {
-      std::vector<winrt::com_ptr<ABI::Windows::Foundation::IClosable>> retired;
-      retired.swap(bridge_->retired_capture_);
+      auto retired = std::exchange(bridge_->retired_capture_, Capture{});
       lock_.unlock();
-      for (const auto& closable : retired) {
-        closable->Close();
-      }
+      retired.Close();
     }
 
   private:
@@ -47,7 +56,9 @@ namespace flutter_inappwebview_plugin
     frame_arrived_gate_->bridge = this;
     capture_item_ =
       graphics_context_->CreateGraphicsCaptureItemFromVisual(visual);
-    assert(capture_item_);
+    if (!capture_item_) {
+      return;
+    }
 
     capture_item_->add_Closed(
       Microsoft::WRL::Callback<ABI::Windows::Foundation::ITypedEventHandler<
@@ -119,6 +130,11 @@ namespace flutter_inappwebview_plugin
 
   bool TextureBridge::Start()
   {
+    // Flutter calls Start for every setSize. A running capture may be copying
+    // a frame in the driver. WGC reports size changes on the capture worker.
+    if (is_running_) {
+      return false;
+    }
     const CaptureLock lock(this);
     if (is_running_ || !capture_item_) {
       return false;
@@ -148,7 +164,6 @@ namespace flutter_inappwebview_plugin
     }
     if (suspended) {
       StopCapture();
-      last_frame_ = nullptr;
       OnCaptureSuspended();
       ScheduleHiddenTrim();
     }
@@ -161,85 +176,66 @@ namespace flutter_inappwebview_plugin
 
   bool TextureBridge::StartCapture()
   {
-    ABI::Windows::Graphics::SizeInt32 size;
-    capture_item_->get_Size(&size);
-
-    // Off the UI thread: copying a frame can wait seconds for the D3D lock
-    // held by Flutter's raster thread (WARP, Otzaria/otzaria#6934).
-    frame_pool_ = graphics_context_->CreateFreeThreadedCaptureFramePool(
-      graphics_context_->device(),
-      static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
-        kPixelFormat),
-      kNumBuffers, size);
-    if (!frame_pool_) {
-      frame_pool_ = graphics_context_->CreateCaptureFramePool(
-        graphics_context_->device(),
-        static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
-          kPixelFormat),
-        kNumBuffers, size);
+    ABI::Windows::Graphics::SizeInt32 size{};
+    if (FAILED(capture_item_->get_Size(&size)) || size.Width <= 0 || size.Height <= 0) {
+      return false;
     }
-    if (!frame_pool_) {
+    capture_.pool = graphics_context_->CreateCaptureFramePool(
+      graphics_context_->device(),
+      static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(kPixelFormat),
+      kNumBuffers, size);
+    if (!capture_.pool) {
       return false;
     }
     pool_size_ = size;
 
-    // Agile (FtmBase): a plain WRL delegate is marshaled back to this
-    // thread, and the free-threaded pool then delivers no frames.
-    frame_pool_->add_FrameArrived(
+    // Make the delegate agile so the worker can invoke it directly even when
+    // the platform thread that registered it belongs to an STA.
+    EventRegistrationToken token{};
+    const auto generation = ++capture_generation_;
+    auto handler =
       Microsoft::WRL::Callback<Microsoft::WRL::Implements<
       Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
       ABI::Windows::Foundation::ITypedEventHandler<
       ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool*,
       IInspectable*>,
       Microsoft::WRL::FtmBase>>(
-        [gate = frame_arrived_gate_](
-          ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool* pool,
-          IInspectable* args) -> HRESULT
+        [gate = frame_arrived_gate_, generation](
+          ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool*,
+          IInspectable*) -> HRESULT
         {
           const std::lock_guard<std::mutex> gate_lock(gate->mutex);
           if (gate->bridge) {
-            gate->bridge->OnFrameArrived();
+            gate->bridge->OnFrameArrived(generation);
           }
           return S_OK;
-        })
-      .Get(),
-          &on_frame_arrived_token_);
+        });
+    if (!handler || FAILED(capture_.pool->add_FrameArrived(handler.Get(), &token))) {
+      std::cerr << "Registering the capture frame handler failed." << std::endl;
+      StopCapture();
+      return false;
+    }
+    capture_.frame_arrived_token = token;
 
-    if (FAILED(frame_pool_->CreateCaptureSession(capture_item_.get(),
-      capture_session_.put()))) {
+    if (FAILED(capture_.pool->CreateCaptureSession(capture_item_.get(),
+      capture_.session.put()))) {
       std::cerr << "Creating capture session failed." << std::endl;
       StopCapture();
       return false;
     }
 
-    if (FAILED(capture_session_->StartCapture())) {
+    if (FAILED(capture_.session->StartCapture())) {
       StopCapture();
       return false;
     }
-    // The new pool already has the current size.
-    needs_update_ = false;
     return true;
   }
 
   void TextureBridge::StopCapture()
   {
-    if (frame_pool_) {
-      frame_pool_->remove_FrameArrived(on_frame_arrived_token_);
-    }
-    if (capture_session_) {
-      auto closable =
-        capture_session_.try_as<ABI::Windows::Foundation::IClosable>();
-      assert(closable);
-      retired_capture_.push_back(std::move(closable));
-      capture_session_ = nullptr;
-    }
-    if (frame_pool_) {
-      if (auto closable =
-        frame_pool_.try_as<ABI::Windows::Foundation::IClosable>()) {
-        retired_capture_.push_back(std::move(closable));
-      }
-      frame_pool_ = nullptr;
-    }
+    // The registration, session and pool stay alive until CaptureLock drops
+    // mutex_. Both unsubscription and Close can then drain queued callbacks.
+    retired_capture_ = std::exchange(capture_, Capture{});
   }
 
   void TextureBridge::Stop()
@@ -286,48 +282,45 @@ namespace flutter_inappwebview_plugin
     });
   }
 
-  void TextureBridge::OnFrameArrived()
+  void TextureBridge::OnFrameArrived(uint64_t generation)
   {
     const std::lock_guard<std::mutex> lock(mutex_);
-    // A frame already in flight when capture was suspended finds no pool.
-    if (!is_running_ || !frame_pool_) {
+    // An old pool may still deliver a queued event after suspend/resume.
+    if (!is_running_ || !capture_.pool || generation != capture_generation_) {
       return;
     }
 
-    bool has_frame = false;
-
-    winrt::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame>
-      frame;
-    auto hr = frame_pool_->TryGetNextFrame(frame.put());
-    if (SUCCEEDED(hr) && frame) {
-      winrt::com_ptr<
-        ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface>
-        frame_surface;
-
-      if (SUCCEEDED(frame->get_Surface(frame_surface.put()))) {
-        last_frame_ =
-          TryGetDXGIInterfaceFromObject<ID3D11Texture2D>(frame_surface);
-        has_frame = last_frame_ && !ShouldDropFrame() && AcceptFrame(last_frame_);
-      }
+    winrt::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFrame> frame;
+    if (FAILED(capture_.pool->TryGetNextFrame(frame.put())) || !frame) {
+      return;
     }
 
-    // exchange: a resize notified during this block must not be lost.
-    if (needs_update_.exchange(false)) {
-      ABI::Windows::Graphics::SizeInt32 size;
-      capture_item_->get_Size(&size);
-      // A resize that ended at the pool's size needs no new buffers.
-      if (size.Width != pool_size_.Width || size.Height != pool_size_.Height) {
-        frame_pool_->Recreate(
-          graphics_context_->device(),
-          static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(
-            kPixelFormat),
-          kNumBuffers, size);
+    // The composition visual changes asynchronously. Use the size that WGC
+    // actually captured; an earlier UI notification may still see the old size.
+    ABI::Windows::Graphics::SizeInt32 size{};
+    if (FAILED(frame->get_ContentSize(&size)) || size.Width <= 0 || size.Height <= 0) {
+      return;
+    }
+    if (size.Width != pool_size_.Width || size.Height != pool_size_.Height) {
+      // This buffer was allocated at the old size. Return it before Recreate
+      // and keep the last published image until a correctly sized frame arrives.
+      frame = nullptr;
+      if (SUCCEEDED(capture_.pool->Recreate(graphics_context_->device(),
+        static_cast<ABI::Windows::Graphics::DirectX::DirectXPixelFormat>(kPixelFormat),
+        kNumBuffers, size))) {
         pool_size_ = size;
       }
+      return;
     }
-
-    if (has_frame && frame_available_) {
-      frame_available_();
+    if (ShouldDropFrame()) {
+      return;
+    }
+    winrt::com_ptr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface> surface;
+    if (SUCCEEDED(frame->get_Surface(surface.put())) && surface) {
+      const auto texture = TryGetDXGIInterfaceFromObject<ID3D11Texture2D>(surface);
+      if (texture && AcceptFrame(texture) && frame_available_) {
+        frame_available_();
+      }
     }
   }
 
@@ -354,12 +347,6 @@ namespace flutter_inappwebview_plugin
       last_frame_timestamp_ = now;
     }
     return should_drop_frame;
-  }
-
-  void TextureBridge::NotifySurfaceSizeChanged()
-  {
-    // Atomic, not |mutex_|: a frame copy may hold that lock for seconds.
-    needs_update_ = true;
   }
 
   void TextureBridge::SetFpsLimit(std::optional<int> max_fps)

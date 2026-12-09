@@ -46,8 +46,6 @@ namespace flutter_inappwebview_plugin
   // custom_platform_view
   enum class InAppWebViewPointerButton { None, Primary, Secondary, Tertiary };
   enum class InAppWebViewPointerEventKind { Activate, Down, Enter, Leave, Up, Update, Cancel };
-  typedef std::function<void(size_t width, size_t height)>
-    SurfaceSizeChangedCallback;
   typedef std::function<void(const HCURSOR)> CursorChangedCallback;
   typedef std::function<void(bool visible)> VisibilityChangedCallback;
   struct VirtualKeyState {
@@ -173,10 +171,6 @@ namespace flutter_inappwebview_plugin
     // attempted, not whether it succeeded.
     bool requestFocusIfNeeded();
     void clearFocus();
-    void onSurfaceSizeChanged(SurfaceSizeChangedCallback callback)
-    {
-      surfaceSizeChangedCallback_ = std::move(callback);
-    }
     void onCursorChanged(CursorChangedCallback callback)
     {
       cursorChangedCallback_ = std::move(callback);
@@ -322,7 +316,6 @@ namespace flutter_inappwebview_plugin
   private:
     // custom_platform_view
     winrt::com_ptr<ABI::Windows::UI::Composition::IVisual> surface_;
-    SurfaceSizeChangedCallback surfaceSizeChangedCallback_;
     CursorChangedCallback cursorChangedCallback_;
     VisibilityChangedCallback visibilityChangedCallback_;
     float scaleFactor_ = 1.0;

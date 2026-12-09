@@ -3,6 +3,7 @@
 // Narrow platform doubles for the production-method harness. Actual Direct3D
 // shared-handle behavior is separately tested by the WARP CTest suite.
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -89,17 +90,19 @@ struct ID3D11Device {
   }
 };
 struct ID3D11DeviceContext {
+  bool fail_map = false;
   std::vector<uint32_t> mapped;
   void CopyResource(ID3D11Texture2D* to, ID3D11Texture2D* from) {
     if (!to || !from) throw std::runtime_error("Copy used a null texture");
     to->pixel = from->pixel;
   }
   void CopySubresourceRegion(ID3D11Texture2D* to, UINT, UINT, UINT, UINT,
-    ID3D11Texture2D* from, UINT, D3D11_BOX*) { CopyResource(to, from); }
+    ID3D11Texture2D* from, UINT, const D3D11_BOX*) { CopyResource(to, from); }
   void Flush() {}
   int Map(ID3D11Texture2D* texture, UINT, UINT, UINT,
     D3D11_MAPPED_SUBRESOURCE* out) {
     if (!texture) throw std::runtime_error("Map used a null texture");
+    if (fail_map) return E_FAIL;
     mapped.assign(texture->desc.Width * texture->desc.Height, texture->pixel);
     out->pData = mapped.data();
     out->RowPitch = texture->desc.Width * 4;
@@ -157,15 +160,16 @@ class TextureBridge {
     : graphics_context_(context), hidden_trim_(context->timers.schedule(),
         context->timers.cancel(), context->timers.clock()) {}
   virtual ~TextureBridge() { Stop(); }
+  void Shutdown() { Stop(); }
   bool Start();
   void Stop();
   void SetCaptureSuspended(bool suspended);
-  bool is_running_ = false, capture_suspended_ = false, capture_item_ = true;
+  std::atomic<bool> is_running_{false};
+  bool capture_suspended_ = false, capture_item_ = true;
   bool capture_open = false, fail_capture = false;
   int capture_starts = 0;
   const GraphicsContext* graphics_context_;
   std::mutex mutex_;
-  winrt::com_ptr<ID3D11Texture2D> last_frame_;
   virtual void StopInternal();
   virtual void OnCaptureSuspended() {}
   virtual bool TrimHiddenResources(std::vector<winrt::com_ptr<ID3D11Texture2D>>&);

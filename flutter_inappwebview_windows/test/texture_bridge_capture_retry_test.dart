@@ -29,7 +29,7 @@ void main() {
       );
 
       expect(resumeBranch, isNot(contains('StopInternal()')));
-      expect(resumeBranch, isNot(contains('last_frame_ = nullptr')));
+      expect(resumeBranch, isNot(contains('OnCaptureSuspended()')));
     },
   );
 

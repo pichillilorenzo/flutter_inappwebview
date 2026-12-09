@@ -187,7 +187,7 @@ void CpuStagingTrimPreservesConsumerAndRecoversAtCurrentSize() {
   GraphicsContext context;
   TextureBridgeFallback bridge(&context, nullptr);
   bridge.Start();
-  bridge.last_frame_ = Frame(4, 3, 17);
+  Require(bridge.AcceptFrame(Frame(4, 3, 17)), "Initial frame was not published");
   const auto* held = bridge.CopyPixelBuffer(4, 3);
   Require(held && held->width == 4, "Initial CPU readback failed");
   const auto pixels = held->buffer;
@@ -196,7 +196,7 @@ void CpuStagingTrimPreservesConsumerAndRecoversAtCurrentSize() {
     released_outside_lock = MutexIsAvailable(bridge.mutex_);
   };
   bridge.SetCaptureSuspended(true);
-  FireTrim(context); // Consumer still holds buffer_mutex_ here.
+  FireTrim(context); // Consumer still holds the published pixels.
   Require(!bridge.staging_texture_ && released_outside_lock,
     "CPU staging was retained or released under the raster lock");
   Require(held->buffer == pixels && *reinterpret_cast<const uint32_t*>(pixels) == 17,
@@ -204,13 +204,14 @@ void CpuStagingTrimPreservesConsumerAndRecoversAtCurrentSize() {
   Release(held);
   Release(bridge.CopyPixelBuffer(4, 3)); // Hidden last frame remains reusable.
   bridge.SetCaptureSuspended(false);
-  bridge.last_frame_ = Frame(2, 2, 29);
   context.device.fail = true;
+  Require(!bridge.AcceptFrame(Frame(2, 2, 29)), "Failed staging allocation published");
   const auto* failed = bridge.CopyPixelBuffer(2, 2);
   Require(failed && failed->width == 4 && failed->buffer == pixels,
     "Failed staging allocation did not keep the previous CPU frame");
   Release(failed);
   context.device.fail = false;
+  Require(bridge.AcceptFrame(Frame(2, 2, 29)), "Failed to resume CPU capture");
   const auto* resumed = bridge.CopyPixelBuffer(2, 2);
   Require(resumed && resumed->width == 2 && resumed->height == 2 &&
     *reinterpret_cast<const uint32_t*>(resumed->buffer) == 29,
@@ -218,6 +219,47 @@ void CpuStagingTrimPreservesConsumerAndRecoversAtCurrentSize() {
   Require(bridge.staging_texture_size_.width == 2 &&
     bridge.staging_texture_size_.height == 2, "CPU staging retained old dimensions");
   Release(resumed);
+}
+
+void CpuOwnsCapturedPixelsAndLeasesOutliveTheBridge() {
+  GraphicsContext context;
+  auto bridge = std::make_unique<TextureBridgeFallback>(&context, nullptr);
+  bridge->Start();
+  auto source = Frame(4, 3, 11);
+  Require(bridge->AcceptFrame(source), "Initial frame failed");
+  // WGC may reuse the checked-in surface before Flutter asks for its pixels.
+  source->pixel = 22;
+  const auto* first = bridge->CopyPixelBuffer(4, 3);
+  const auto* repeated = bridge->CopyPixelBuffer(4, 3);
+  Require(first && repeated && first->buffer == repeated->buffer &&
+    *reinterpret_cast<const uint32_t*>(first->buffer) == 11,
+    "Flutter sampled reused WGC pixels");
+  Require(bridge->AcceptFrame(source), "Second slot was not available");
+  const auto* latest = bridge->CopyPixelBuffer(4, 3);
+  Require(latest && *reinterpret_cast<const uint32_t*>(latest->buffer) == 22,
+    "Second frame did not publish independently");
+
+  source->pixel = 33;
+  Require(!bridge->AcceptFrame(source), "Reused still-leased pixels");
+  std::thread release_first([&] { Release(first); });
+  release_first.join();
+  Require(!bridge->AcceptFrame(source), "Overwrote the second lease on the same pixels");
+  Release(repeated);
+  context.context.fail_map = true;
+  Require(!bridge->AcceptFrame(source), "Failed Map replaced the published frame");
+  context.context.fail_map = false;
+  Require(bridge->AcceptFrame(source), "Released slot could not be reused");
+  const auto* final = bridge->CopyPixelBuffer(4, 3);
+  Require(final && *reinterpret_cast<const uint32_t*>(final->buffer) == 33,
+    "CPU readback did not recover after a failed Map");
+  bridge->Stop();
+  Require(!bridge->CopyPixelBuffer(4, 3), "Stop still returned stale pixels");
+  bridge.reset();
+  Require(*reinterpret_cast<const uint32_t*>(latest->buffer) == 22 &&
+    *reinterpret_cast<const uint32_t*>(final->buffer) == 33,
+    "Dispose invalidated outstanding pixel leases");
+  std::thread release_remaining([&] { Release(latest); Release(final); });
+  release_remaining.join();
 }
 
 void HiddenStartRepeatedHideAndStopUseProductionScheduling() {
@@ -250,8 +292,9 @@ int main() {
     GpuNoPublishedFrameCanDetachBothSlots();
     GpuPublishesFirstResumedFrameEvenWhenItsPixelsMatch();
     CpuStagingTrimPreservesConsumerAndRecoversAtCurrentSize();
+    CpuOwnsCapturedPixelsAndLeasesOutliveTheBridge();
     HiddenStartRepeatedHideAndStopUseProductionScheduling();
-    std::cout << "7 production bridge lifecycle/ownership tests passed (platform doubles)\n";
+    std::cout << "8 production bridge lifecycle/ownership tests passed (platform doubles)\n";
     return 0;
   }
   catch (const std::exception& error) {

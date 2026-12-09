@@ -68,8 +68,8 @@ namespace flutter_inappwebview_plugin
 
   TextureBridgeGpu::~TextureBridgeGpu()
   {
-    // Cancel the owner-thread timer and capture before derived members die.
-    Stop();
+    // Drain capture callbacks before any derived state can be destroyed.
+    Shutdown();
   }
 
   void TextureBridgeGpu::TakeBuiltComparer()

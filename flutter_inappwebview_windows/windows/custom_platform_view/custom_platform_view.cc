@@ -349,6 +349,8 @@ namespace flutter_inappwebview_plugin
           static_cast<float>(scale_factor));
 
         if (texture_bridge_) {
+          const auto pixels = view->surfaceSize();
+          texture_bridge_->NotifySurfaceSizeChanged({pixels.cx, pixels.cy});
           texture_bridge_->Start();
         }
         return result->Success();

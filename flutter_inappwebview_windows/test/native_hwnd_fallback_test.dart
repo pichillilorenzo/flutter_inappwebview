@@ -139,9 +139,15 @@ void main() {
       'windows/custom_platform_view/custom_platform_view.cc',
     );
     expect(view, contains('if (view->isHostedInWindow()) {'));
-    expect(
-      view,
-      contains('if (texture_bridge_) {\n          texture_bridge_->Start();'),
-    );
+    final resize = view
+        .split('if (method_name.compare(kMethodSetSize) == 0)')
+        .last;
+    final guarded = resize
+        .split('if (texture_bridge_) {')[1]
+        .split('return result->Success();')
+        .first;
+    expect(guarded, contains('const auto pixels = view->surfaceSize();'));
+    expect(guarded, contains('texture_bridge_->NotifySurfaceSizeChanged'));
+    expect(guarded, contains('texture_bridge_->Start();'));
   });
 }

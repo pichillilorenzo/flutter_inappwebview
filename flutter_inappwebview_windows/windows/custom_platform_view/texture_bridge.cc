@@ -131,7 +131,7 @@ namespace flutter_inappwebview_plugin
   bool TextureBridge::Start()
   {
     // Flutter calls Start for every setSize. A running capture may be copying
-    // a frame in the driver. WGC reports size changes on the capture worker.
+    // a frame in the driver. Its next frame uses the requested pixel size.
     if (is_running_) {
       return false;
     }
@@ -176,8 +176,9 @@ namespace flutter_inappwebview_plugin
 
   bool TextureBridge::StartCapture()
   {
-    ABI::Windows::Graphics::SizeInt32 size{};
-    if (FAILED(capture_item_->get_Size(&size)) || size.Width <= 0 || size.Height <= 0) {
+    auto size = requested_size_.load();
+    if (size.Width == 0 && (FAILED(capture_item_->get_Size(&size)) ||
+      size.Width <= 0 || size.Height <= 0)) {
       return false;
     }
     capture_.pool = graphics_context_->CreateCaptureFramePool(
@@ -295,10 +296,11 @@ namespace flutter_inappwebview_plugin
       return;
     }
 
-    // The composition visual changes asynchronously. Use the size that WGC
-    // actually captured; an earlier UI notification may still see the old size.
-    ABI::Windows::Graphics::SizeInt32 size{};
-    if (FAILED(frame->get_ContentSize(&size)) || size.Width <= 0 || size.Height <= 0) {
+    // Some composition captures keep reporting their old ContentSize until
+    // Recreate. Use the physical bounds from the most recent setSize call.
+    auto size = requested_size_.load();
+    if (size.Width == 0 && (FAILED(frame->get_ContentSize(&size)) ||
+      size.Width <= 0 || size.Height <= 0)) {
       return;
     }
     if (size.Width != pool_size_.Width || size.Height != pool_size_.Height) {

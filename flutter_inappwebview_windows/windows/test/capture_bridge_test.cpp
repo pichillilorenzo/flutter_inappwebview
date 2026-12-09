@@ -53,7 +53,7 @@ bool HasImage(Bridge& bridge, GraphicsContext& graphics, UINT width,
     winrt::com_ptr<ID3D11Texture2D> pixel;
     winrt::check_hresult(device->CreateTexture2D(&desc, nullptr, pixel.put()));
 
-    const UINT x = width / 2, y = height / 2;
+    const UINT x = width - 3, y = height - 3;
     const D3D11_BOX box{x, y, 0, x + 1, y + 1, 1};
     std::lock_guard<std::mutex> lock(graphics.device_context_mutex());
     auto context = graphics.d3d_device_context();
@@ -80,7 +80,7 @@ bool HasImage(Bridge& bridge, GraphicsContext&, UINT width, UINT height, BYTE gr
   if (frame->width != width || frame->height != height || !frame->buffer) {
     return false;
   }
-  const auto* p = frame->buffer + 4 * ((height / 2) * width + width / 2);
+  const auto* p = frame->buffer + 4 * ((height - 3) * width + width - 3);
   return p[0] == gray && p[1] == gray && p[2] == gray && p[3] == 255;
 }
 #endif
@@ -104,19 +104,34 @@ bool PumpUntil(Predicate ready, std::chrono::milliseconds timeout) {
   return ready();
 }
 
-class CaptureBridge : public testing::TestWithParam<bool> {};
+class CaptureBridge : public testing::TestWithParam<bool> {
+protected:
+  // Both drivers use the same UI apartment and queue, as do WebViews in a
+  // Flutter application. Keep COM alive until all composition objects die.
+  static inline std::unique_ptr<rx::RoHelper> ro;
+  static inline winrt::com_ptr<ABI::Windows::System::IDispatcherQueueController> queue;
 
-TEST_P(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
-  rx::RoHelper ro(RO_INIT_SINGLETHREADED);
-  ASSERT_TRUE(ro.WinRtAvailable());
-  if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
-    GTEST_SKIP() << "Windows reports GraphicsCaptureSession unsupported in this session.";
+  static void SetUpTestSuite() {
+    ro = std::make_unique<rx::RoHelper>(RO_INIT_SINGLETHREADED);
+    ASSERT_TRUE(ro->WinRtAvailable());
+    if (winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
+      const DispatcherQueueOptions options{sizeof(DispatcherQueueOptions),
+                                           DQTYPE_THREAD_CURRENT, DQTAT_COM_STA};
+      ASSERT_HRESULT_SUCCEEDED(ro->CreateDispatcherQueueController(options, queue.put()));
+    }
   }
-  winrt::com_ptr<ABI::Windows::System::IDispatcherQueueController> queue;
-  const DispatcherQueueOptions options{sizeof(DispatcherQueueOptions),
-                                       DQTYPE_THREAD_CURRENT, DQTAT_COM_STA};
-  ASSERT_HRESULT_SUCCEEDED(ro.CreateDispatcherQueueController(options, queue.put()));
-  const auto shutdown_queue = defer(nullptr, [&](void*) {
+
+  static void TearDownTestSuite() {
+    if (queue) {
+      DrainQueue();
+      queue = nullptr;
+    }
+    winrt::clear_factory_cache();
+    ro.reset();
+  }
+
+private:
+  static void DrainQueue() {
     using namespace ABI::Windows::Foundation;
     winrt::com_ptr<IAsyncAction> action;
     ASSERT_HRESULT_SUCCEEDED(queue->ShutdownQueueAsync(action.put()));
@@ -130,14 +145,20 @@ TEST_P(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
     }, 8s)) << "Dispatcher queue shutdown timed out";
     ASSERT_HRESULT_SUCCEEDED(hr);
     EXPECT_EQ(AsyncStatus::Completed, status);
-  });
+  }
+};
+
+TEST_P(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
+  if (!queue) {
+    GTEST_SKIP() << "Windows reports GraphicsCaptureSession unsupported in this session.";
+  }
   std::optional<GraphicsContext> graphics_context;
   if (GetParam()) {
     winrt::com_ptr<ID3D11Device> warp;
     ASSERT_HRESULT_SUCCEEDED(CreateD3DDevice(D3D_DRIVER_TYPE_WARP, warp));
-    graphics_context.emplace(&ro, std::move(warp));
+    graphics_context.emplace(ro.get(), std::move(warp));
   } else {
-    graphics_context.emplace(&ro);
+    graphics_context.emplace(ro.get());
   }
   auto& graphics = *graphics_context;
   ASSERT_TRUE(graphics.IsValid());
@@ -191,15 +212,28 @@ TEST_P(CaptureBridge, DeliversChangedAndResizedPixelsOffTheOwnerThread) {
   ASSERT_TRUE(wait_for_image(48, 32, 255)) << "No white frame at startup";
   brush.Color(Color{255, 0, 0, 0});
   ASSERT_TRUE(wait_for_image(48, 32, 0)) << "No updated frame";
-  visual.Size({80, 52});
-  ASSERT_TRUE(wait_for_image(80, 52, 0)) << "No correctly resized frame";
+  auto resize = [&](int width, int height) {
+    visual.Size({static_cast<float>(width), static_cast<float>(height)});
+    bridge.NotifySurfaceSizeChanged({width, height});
+  };
+  const auto frames_before_resize = frames.load();
+  // The tested pixel at (77, 49) lies outside the original 48x32 visual.
+  resize(80, 52);
+  ASSERT_TRUE(wait_for_image(80, 52, 0)) << "No correctly resized frame after "
+                                        << frames.load() - frames_before_resize
+                                        << " additional frame notifications";
+
+  resize(96, 64);
+  resize(112, 68);
+  resize(28, 18);
+  ASSERT_TRUE(wait_for_image(28, 18, 0)) << "Rapid resize did not publish the final size";
 
   bridge.SetCaptureSuspended(true);
   const auto suspended_count = frames.load();
   brush.Color(Color{255, 255, 255, 255});
   EXPECT_FALSE(PumpUntil([&] { return frames.load() != suspended_count; }, 150ms));
   bridge.SetCaptureSuspended(false);
-  ASSERT_TRUE(wait_for_image(80, 52, 255)) << "No frame after resume";
+  ASSERT_TRUE(wait_for_image(28, 18, 255)) << "No frame after resume";
   EXPECT_FALSE(received_on_owner.load());
 
   bridge.Shutdown();

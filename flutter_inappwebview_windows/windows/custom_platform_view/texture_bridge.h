@@ -51,6 +51,15 @@ namespace flutter_inappwebview_plugin
       frame_available_ = std::move(callback);
     }
 
+    // Composition can report the old ContentSize until the pool is resized.
+    // Pass the actual pixel bounds without waiting for a capture in progress.
+    void NotifySurfaceSizeChanged(ABI::Windows::Graphics::SizeInt32 size)
+    {
+      if (size.Width > 0 && size.Height > 0) {
+        requested_size_.store(size);
+      }
+    }
+
     void SetFpsLimit(std::optional<int> max_fps);
 
   protected:
@@ -75,6 +84,7 @@ namespace flutter_inappwebview_plugin
     };
     Capture capture_;
     uint64_t capture_generation_ = 0;
+    std::atomic<ABI::Windows::Graphics::SizeInt32> requested_size_{ { 0, 0 } };
     ABI::Windows::Graphics::SizeInt32 pool_size_ = { 0, 0 };
 
     EventRegistrationToken on_closed_token_ = {};

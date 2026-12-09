@@ -8,8 +8,10 @@ inline auto CreateD3DDevice(D3D_DRIVER_TYPE const type,
                             winrt::com_ptr<ID3D11Device>& device) {
   WINRT_ASSERT(!device);
 
-  UINT flags =
-      D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+  UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+  if (type != D3D_DRIVER_TYPE_WARP) {
+    flags |= D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
+  }
 
   //#ifdef _DEBUG
   //	flags |= D3D11_CREATE_DEVICE_DEBUG;

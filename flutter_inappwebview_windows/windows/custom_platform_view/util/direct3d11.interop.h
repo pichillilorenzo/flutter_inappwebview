@@ -44,7 +44,9 @@ namespace flutter_inappwebview_plugin
     auto access = object.try_as<
       Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
     winrt::com_ptr<T> result;
-    access->GetInterface(winrt::guid_of<T>(), result.put_void());
+    if (access) {
+      access->GetInterface(winrt::guid_of<T>(), result.put_void());
+    }
     return result;
   }
 

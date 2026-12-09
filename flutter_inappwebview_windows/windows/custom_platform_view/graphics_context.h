@@ -14,6 +14,7 @@ namespace flutter_inappwebview_plugin
   class GraphicsContext {
   public:
     GraphicsContext(rx::RoHelper* rohelper);
+    GraphicsContext(rx::RoHelper* rohelper, winrt::com_ptr<ID3D11Device> device);
 
     inline bool IsValid() const { return valid_; }
 
@@ -27,8 +28,8 @@ namespace flutter_inappwebview_plugin
       return device_context_.get();
     }
     // The immediate context is shared by every WebView of the plugin and is
-    // not thread-safe. Hold this while issuing a sequence of calls on it from
-    // a thread other than the one that created it (capture threads).
+    // protected per D3D call when available. Serialize multi-call sequences
+    // such as setting shader state and dispatching against other WebViews.
     std::mutex& device_context_mutex() const { return device_context_mutex_; }
 
     winrt::com_ptr<ABI::Windows::UI::Composition::ICompositor> CreateCompositor();
@@ -43,13 +44,14 @@ namespace flutter_inappwebview_plugin
         ABI::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat,
         INT32 numberOfBuffers, ABI::Windows::Graphics::SizeInt32 size) const;
 
+  private:
     winrt::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool>
       CreateFreeThreadedCaptureFramePool(
         ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice* device,
         ABI::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat,
         INT32 numberOfBuffers, ABI::Windows::Graphics::SizeInt32 size) const;
 
-  private:
+    bool multithread_protected_ = false;
     bool valid_ = false;
     rx::RoHelper* rohelper_;
     winrt::com_ptr<ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice>

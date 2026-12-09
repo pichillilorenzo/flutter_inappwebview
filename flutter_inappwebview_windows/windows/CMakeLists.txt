@@ -415,4 +415,31 @@ target_link_libraries(${SHADER_TEST_RUNNER} PRIVATE windowsapp)
 target_compile_definitions(${SHADER_TEST_RUNNER} PRIVATE
   "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS")
 gtest_discover_tests(${SHADER_TEST_RUNNER} DISCOVERY_TIMEOUT 60)
+
+# Run the actual configured bridge against a live Windows.Graphics.Capture
+# session. The existing CI matrix exercises the GPU and PixelBuffer variants.
+set(CAPTURE_TEST_RUNNER "capture_bridge_test")
+add_executable(${CAPTURE_TEST_RUNNER}
+  test/capture_bridge_test.cpp
+  custom_platform_view/texture_bridge.cc
+  custom_platform_view/graphics_context.cc
+  custom_platform_view/util/direct3d11.interop.cc
+  custom_platform_view/util/rohelper.cc
+)
+if(FLUTTER_WEBVIEW_WINDOWS_USE_TEXTURE_FALLBACK)
+  target_sources(${CAPTURE_TEST_RUNNER} PRIVATE
+    custom_platform_view/texture_bridge_fallback.cc
+    custom_platform_view/util/cpuid/cpuinfo.cc)
+  target_compile_options(${CAPTURE_TEST_RUNNER} PRIVATE "/arch:AVX2")
+else()
+  target_sources(${CAPTURE_TEST_RUNNER} PRIVATE custom_platform_view/texture_bridge_gpu.cc)
+  target_compile_definitions(${CAPTURE_TEST_RUNNER} PRIVATE HAVE_FLUTTER_D3D_TEXTURE)
+endif()
+flutter_inappwebview_windows_apply_standard_settings(${CAPTURE_TEST_RUNNER})
+target_compile_definitions(${CAPTURE_TEST_RUNNER} PRIVATE
+  "_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS")
+target_include_directories(${CAPTURE_TEST_RUNNER} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(${CAPTURE_TEST_RUNNER} PRIVATE
+  flutter flutter_wrapper_plugin d3d11 ole32 windowsapp gtest_main)
+gtest_discover_tests(${CAPTURE_TEST_RUNNER} DISCOVERY_TIMEOUT 60 PROPERTIES TIMEOUT 60)
 endif()

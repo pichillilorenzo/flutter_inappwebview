@@ -164,7 +164,7 @@ namespace flutter_inappwebview_plugin
 
       texture_id_ = texture_registrar->RegisterTexture(flutter_texture_.get());
       texture_bridge_->SetOnFrameAvailable(
-        [this]() { texture_registrar_->MarkTextureFrameAvailable(texture_id_); });
+        [texture_registrar, id = texture_id_]() { texture_registrar->MarkTextureFrameAvailable(id); });
       // A paused or minimized WebView needs no capture: stop paying for frames.
       texture_bridge_->SetCaptureSuspended(!view->shouldBeVisible());
       view->onVisibilityChanged([this](bool visible)
@@ -172,10 +172,6 @@ namespace flutter_inappwebview_plugin
           texture_bridge_->SetCaptureSuspended(!visible);
         });
     }
-    // texture_bridge_->SetOnSurfaceSizeChanged([this](Size size) {
-    //  view->SetSurfaceSize(size.width, size.height);
-    //});
-
     const auto method_channel_name = "com.pichillilorenzo/custom_platform_view_" + std::to_string(texture_id_);
     method_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -223,8 +219,13 @@ namespace flutter_inappwebview_plugin
   CustomPlatformView::~CustomPlatformView()
   {
     debugLog("dealloc CustomPlatformView");
+    // Flutter's messenger owns the callbacks beyond either channel object's
+    // lifetime. In particular, keep-alive reattachment retires this texture id.
+    method_channel_->SetMethodCallHandler(nullptr);
+    event_channel_->SetStreamHandler(nullptr);
     if (view) {
       view->onVisibilityChanged(nullptr);
+      view->onCursorChanged(nullptr);
     }
     event_sink_ = nullptr;
     if (texture_bridge_) {
@@ -246,13 +247,6 @@ namespace flutter_inappwebview_plugin
     if (!view) {
       return;
     }
-
-    view->onSurfaceSizeChanged([this](size_t width, size_t height)
-      {
-        if (texture_bridge_) {
-          texture_bridge_->NotifySurfaceSizeChanged();
-        }
-      });
 
     view->onCursorChanged([this](const HCURSOR cursor)
       {
@@ -355,6 +349,8 @@ namespace flutter_inappwebview_plugin
           static_cast<float>(scale_factor));
 
         if (texture_bridge_) {
+          const auto pixels = view->surfaceSize();
+          texture_bridge_->NotifySurfaceSizeChanged({pixels.cx, pixels.cy});
           texture_bridge_->Start();
         }
         return result->Success();

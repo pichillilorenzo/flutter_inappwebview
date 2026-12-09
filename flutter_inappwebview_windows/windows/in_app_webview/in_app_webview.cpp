@@ -4339,10 +4339,6 @@ namespace flutter_inappwebview_plugin
       if (webViewController->put_Bounds(bounds) != S_OK) {
         std::cerr << "Setting webview bounds failed." << std::endl;
       }
-
-      if (surfaceSizeChangedCallback_) {
-        surfaceSizeChangedCallback_(width, height);
-      }
     }
   }
 

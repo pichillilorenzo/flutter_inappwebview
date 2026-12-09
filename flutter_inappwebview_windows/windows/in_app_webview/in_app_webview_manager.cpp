@@ -197,7 +197,9 @@ namespace flutter_inappwebview_plugin
     watchFlutterView(flutterViewHwnd);
 
     if (keepAliveId.has_value() && map_contains(keepAliveWebViews, keepAliveId.value())) {
-      auto webView = std::move(keepAliveWebViews.at(keepAliveId.value())->view);
+      // The old wrapper must detach its visibility and cursor callbacks
+      // before reparenting can dispatch events for this retained WebView.
+      auto webView = keepAliveWebViews.at(keepAliveId.value())->view;
       keepAliveWebViews.erase(keepAliveId.value());
       webView->setHasConsoleMessageListener(hasConsoleMessageListener);
       webView->reparent(flutterViewHwnd);

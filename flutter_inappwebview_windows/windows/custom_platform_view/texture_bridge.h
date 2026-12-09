@@ -3,9 +3,11 @@
 #include <windows.graphics.capture.h>
 #include <wrl.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -23,7 +25,6 @@ namespace flutter_inappwebview_plugin
   class TextureBridge {
   public:
     typedef std::function<void()> FrameAvailableCallback;
-    typedef std::function<void(Size size)> SurfaceSizeChangedCallback;
     typedef std::chrono::duration<double, std::milli> FrameDuration;
 
     TextureBridge(GraphicsContext* graphics_context,
@@ -50,16 +51,19 @@ namespace flutter_inappwebview_plugin
       frame_available_ = std::move(callback);
     }
 
-    void SetOnSurfaceSizeChanged(SurfaceSizeChangedCallback callback)
+    // Composition can report the old ContentSize until the pool is resized.
+    // Pass the actual pixel bounds without waiting for a capture in progress.
+    void NotifySurfaceSizeChanged(ABI::Windows::Graphics::SizeInt32 size)
     {
-      surface_size_changed_ = std::move(callback);
+      if (size.Width > 0 && size.Height > 0) {
+        requested_size_.store(size);
+      }
     }
 
-    void NotifySurfaceSizeChanged();
     void SetFpsLimit(std::optional<int> max_fps);
 
   protected:
-    bool is_running_ = false;
+    std::atomic<bool> is_running_ = false;
     bool capture_suspended_ = false;
 
     const GraphicsContext* graphics_context_;
@@ -67,22 +71,35 @@ namespace flutter_inappwebview_plugin
     std::optional<FrameDuration> frame_duration_ = std::nullopt;
 
     FrameAvailableCallback frame_available_;
-    SurfaceSizeChangedCallback surface_size_changed_;
-    std::atomic<bool> needs_update_ = false;
-    winrt::com_ptr<ID3D11Texture2D> last_frame_;
     std::optional<std::chrono::high_resolution_clock::time_point>
       last_frame_timestamp_;
 
     winrt::com_ptr<ABI::Windows::Graphics::Capture::IGraphicsCaptureItem>
       capture_item_;
-    winrt::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool>
-      frame_pool_;
-    winrt::com_ptr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession>
-      capture_session_;
+    struct Capture {
+      winrt::com_ptr<ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool> pool;
+      winrt::com_ptr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSession> session;
+      std::optional<EventRegistrationToken> frame_arrived_token;
+      void Close();
+    };
+    Capture capture_;
+    uint64_t capture_generation_ = 0;
+    std::atomic<ABI::Windows::Graphics::SizeInt32> requested_size_{ { 0, 0 } };
     ABI::Windows::Graphics::SizeInt32 pool_size_ = { 0, 0 };
 
     EventRegistrationToken on_closed_token_ = {};
-    EventRegistrationToken on_frame_arrived_token_ = {};
+
+    // FrameArrived may run on a capture worker thread. Shutdown clears |bridge|
+    // under |mutex| so no handler can still enter a destroyed bridge.
+    struct FrameArrivedGate {
+      std::mutex mutex;
+      TextureBridge* bridge = nullptr;
+    };
+    std::shared_ptr<FrameArrivedGate> frame_arrived_gate_;
+    // Closed only after |mutex_| is released: closing may wait for a
+    // FrameArrived handler that is itself waiting for |mutex_|.
+    Capture retired_capture_;
+    class CaptureLock;
 
     virtual void StopInternal();
     // Called under |mutex_| after a suspend closed the capture session.
@@ -99,7 +116,7 @@ namespace flutter_inappwebview_plugin
     // Windows.Graphics.Capture delivers a frame on every compositor tick even
     // when the captured visual has not changed.
     virtual bool AcceptFrame(const winrt::com_ptr<ID3D11Texture2D>& frame);
-    void OnFrameArrived();
+    void OnFrameArrived(uint64_t generation);
     bool ShouldDropFrame();
     bool StartCapture();
     void StopCapture();

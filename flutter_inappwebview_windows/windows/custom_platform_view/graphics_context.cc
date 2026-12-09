@@ -1,18 +1,31 @@
 #include "graphics_context.h"
 
+#include <d3d11_4.h>
+
+#include <utility>
+
 #include "util/d3dutil.h"
 #include "util/direct3d11.interop.h"
 
 namespace flutter_inappwebview_plugin
 {
-  GraphicsContext::GraphicsContext(rx::RoHelper* rohelper) : rohelper_(rohelper)
+  GraphicsContext::GraphicsContext(rx::RoHelper* rohelper)
+    : GraphicsContext(rohelper, CreateD3DDevice())
+  {}
+
+  GraphicsContext::GraphicsContext(rx::RoHelper* rohelper, winrt::com_ptr<ID3D11Device> device)
+    : rohelper_(rohelper), device_(std::move(device))
   {
-    device_ = CreateD3DDevice();
     if (!device_) {
       return;
     }
 
     device_->GetImmediateContext(device_context_.put());
+    // Capture worker threads use this device too (free-threaded frame pool).
+    if (const auto multithread = device_context_.try_as<ID3D11Multithread>()) {
+      multithread->SetMultithreadProtected(TRUE);
+      multithread_protected_ = multithread->GetMultithreadProtected() != FALSE;
+    }
     if (FAILED(CreateDirect3D11DeviceFromDXGIDevice(
       device_.try_as<IDXGIDevice>().get(),
       (IInspectable**)device_winrt_.put()))) {
@@ -89,6 +102,16 @@ namespace flutter_inappwebview_plugin
       ABI::Windows::Graphics::DirectX::DirectXPixelFormat pixelFormat,
       INT32 numberOfBuffers, ABI::Windows::Graphics::SizeInt32 size) const
   {
+    // Prefer off-thread delivery. Older systems and devices without protected
+    // immediate contexts retain the dispatcher-bound capture path.
+    if (multithread_protected_) {
+      auto pool = CreateFreeThreadedCaptureFramePool(device, pixelFormat,
+        numberOfBuffers, size);
+      if (pool) {
+        return pool;
+      }
+    }
+
     HSTRING className;
     HSTRING_HEADER classNameHeader;
 

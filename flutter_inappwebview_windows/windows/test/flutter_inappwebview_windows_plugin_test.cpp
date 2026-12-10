@@ -300,6 +300,10 @@ TEST(NativeFocus, FocusInsideHostOnly) {
   native_focus_test::focusInsideHostOnly();
 }
 
+TEST(NativeFocus, ReleaseFocusReturnsItToTheFlutterView) {
+  native_focus_test::releaseFocusReturnsItToTheFlutterView();
+}
+
 TEST(ModuleProbeLauncher, KeepsDllLoadedUntilCallbackReturns) {
   module_probe_launcher_test::dllLifetime();
 }

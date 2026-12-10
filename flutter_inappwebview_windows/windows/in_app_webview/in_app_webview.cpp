@@ -1071,6 +1071,8 @@ namespace flutter_inappwebview_plugin
               channelDelegate->onRenderProcessGone(std::move(detail));
             }
             else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE) {
+              // A hung page must not hold the input of the whole app.
+              releaseFocusFromHost(hostWindow());
               channelDelegate->onRenderProcessUnresponsive(getUrl());
             }
             else if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED) {
@@ -3792,11 +3794,8 @@ namespace flutter_inappwebview_plugin
                       hostWindowPlaced_ && surfaceSize_.cx > 0 &&
                       surfaceSize_.cy > 0;
     if (!show) {
-      // A hidden window keeps the keyboard focus; hand it back to Flutter.
-      const HWND focused = GetFocus();
-      if (focused == hostWindow_ || IsChild(hostWindow_, focused)) {
-        SetFocus(GetParent(hostWindow_));
-      }
+      // A hidden window keeps the keyboard focus.
+      releaseFocusFromHost(hostWindow_);
     }
     ShowWindow(hostWindow_, show ? SW_SHOWNOACTIVATE : SW_HIDE);
   }

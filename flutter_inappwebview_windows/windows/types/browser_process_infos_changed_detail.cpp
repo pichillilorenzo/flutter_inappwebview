@@ -10,32 +10,32 @@ namespace flutter_inappwebview_plugin
 
   std::unique_ptr<BrowserProcessInfosChangedDetail> BrowserProcessInfosChangedDetail::fromICoreWebView2ProcessInfoCollection(const wil::com_ptr<ICoreWebView2ProcessInfoCollection> processCollection)
   {
-    std::vector<std::shared_ptr<BrowserProcessInfo>> infos = {};
+    std::vector<std::shared_ptr<BrowserProcessInfo>> browserProcessInfos = {};
     UINT count;
     if (SUCCEEDED(processCollection->get_Count(&count))) {
       for (UINT i = 0; i < count; i++) {
         wil::com_ptr<ICoreWebView2ProcessInfo> processInfo;
         if (SUCCEEDED(processCollection->GetValueAtIndex(i, &processInfo))) {
-          infos.push_back(BrowserProcessInfo::fromICoreWebView2ProcessInfo(processInfo));
+          browserProcessInfos.push_back(BrowserProcessInfo::fromICoreWebView2ProcessInfo(processInfo));
         }
       }
     }
-    return std::make_unique<BrowserProcessInfosChangedDetail>(infos);
+    return std::make_unique<BrowserProcessInfosChangedDetail>(browserProcessInfos);
   }
 
   std::unique_ptr<BrowserProcessInfosChangedDetail> BrowserProcessInfosChangedDetail::fromICoreWebView2ProcessExtendedInfoCollection(const wil::com_ptr<ICoreWebView2ProcessExtendedInfoCollection> processCollection)
   {
-    std::vector<std::shared_ptr<BrowserProcessInfo>> infos = {};
+    std::vector<std::shared_ptr<BrowserProcessInfo>> browserProcessInfos = {};
     UINT count;
     if (SUCCEEDED(processCollection->get_Count(&count))) {
       for (UINT i = 0; i < count; i++) {
         wil::com_ptr<ICoreWebView2ProcessExtendedInfo> processInfo;
         if (SUCCEEDED(processCollection->GetValueAtIndex(i, &processInfo))) {
-          infos.push_back(BrowserProcessInfo::fromICoreWebView2ProcessExtendedInfo(processInfo));
+          browserProcessInfos.push_back(BrowserProcessInfo::fromICoreWebView2ProcessExtendedInfo(processInfo));
         }
       }
     }
-    return std::make_unique<BrowserProcessInfosChangedDetail>(infos);
+    return std::make_unique<BrowserProcessInfosChangedDetail>(browserProcessInfos);
   }
 
   flutter::EncodableMap BrowserProcessInfosChangedDetail::toEncodableMap() const

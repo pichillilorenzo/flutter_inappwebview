@@ -31,11 +31,11 @@ namespace flutter_inappwebview_plugin
   std::unique_ptr<FrameInfo> FrameInfo::fromICoreWebView2FrameInfo(const wil::com_ptr<ICoreWebView2FrameInfo> webViewFrameInfo)
   {
     wil::unique_cotaskmem_string url;
-    auto request = std::optional<std::shared_ptr<URLRequest>>{};
-    auto securityOrigin = std::optional<std::shared_ptr<SecurityOrigin>>{};
+    auto requestValue = std::optional<std::shared_ptr<URLRequest>>{};
+    auto securityOriginValue = std::optional<std::shared_ptr<SecurityOrigin>>{};
     if (succeededOrLog(webViewFrameInfo->get_Source(&url))) {
       auto sourceUrl = wide_to_utf8(url.get());
-      request = std::make_shared<URLRequest>(
+      requestValue = std::make_shared<URLRequest>(
         sourceUrl,
         std::optional<std::string>{},
         std::optional<std::map<std::string, std::string>>{},
@@ -46,7 +46,7 @@ namespace flutter_inappwebview_plugin
         try {
           winrt::Windows::Foundation::Uri const uri{ url.get() };
 
-          securityOrigin = std::make_shared<SecurityOrigin>(
+          securityOriginValue = std::make_shared<SecurityOrigin>(
             wide_to_utf8(uri.Host().c_str()),
             uri.Port(),
             wide_to_utf8(uri.SchemeName().c_str())
@@ -60,20 +60,20 @@ namespace flutter_inappwebview_plugin
 
     auto webViewFrameInfo2 = webViewFrameInfo.try_query<ICoreWebView2FrameInfo2>();
 
-    uint32_t frameId;
-    wil::unique_cotaskmem_string name;
-    COREWEBVIEW2_FRAME_KIND kind = COREWEBVIEW2_FRAME_KIND_UNKNOWN;
+    uint32_t frameIdValue;
+    wil::unique_cotaskmem_string nameValue;
+    COREWEBVIEW2_FRAME_KIND kindValue = COREWEBVIEW2_FRAME_KIND_UNKNOWN;
     if (webViewFrameInfo2) {
-      failedLog(webViewFrameInfo2->get_FrameKind(&kind));
+      failedLog(webViewFrameInfo2->get_FrameKind(&kindValue));
     }
 
     return std::make_unique<FrameInfo>(
-      webViewFrameInfo2 ? kind == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME : false,
-      request,
-      securityOrigin,
-      succeededOrLog(webViewFrameInfo->get_Name(&name)) ? wide_to_utf8(name.get()) : std::optional<std::string>{},
-      webViewFrameInfo2 && succeededOrLog(webViewFrameInfo2->get_FrameId(&frameId)) ? frameId : std::optional<int64_t>{},
-      webViewFrameInfo2 ? (int64_t)kind : std::optional<int64_t>{}
+      webViewFrameInfo2 ? kindValue == COREWEBVIEW2_FRAME_KIND_MAIN_FRAME : false,
+      requestValue,
+      securityOriginValue,
+      succeededOrLog(webViewFrameInfo->get_Name(&nameValue)) ? wide_to_utf8(nameValue.get()) : std::optional<std::string>{},
+      webViewFrameInfo2 && succeededOrLog(webViewFrameInfo2->get_FrameId(&frameIdValue)) ? frameIdValue : std::optional<int64_t>{},
+      webViewFrameInfo2 ? (int64_t)kindValue : std::optional<int64_t>{}
     );
   }
 }

@@ -162,7 +162,7 @@ public class InAppWebView: WKWebView, WKUIDelegate,
             }
             
             if settings.clearCache {
-                clearCache()
+                plugin?.inAppWebViewManager?.clearAllCache(includeDiskFiles: true, completionHandler: {})
             }
         }
         
@@ -181,15 +181,12 @@ public class InAppWebView: WKWebView, WKUIDelegate,
             configuration.preferences.javaScriptCanOpenWindowsAutomatically = settings.javaScriptCanOpenWindowsAutomatically
             configuration.preferences.minimumFontSize = CGFloat(settings.minimumFontSize)
             
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = settings.javaScriptEnabled
             if #available(macOS 10.15, *) {
                 configuration.preferences.isFraudulentWebsiteWarningEnabled = settings.isFraudulentWebsiteWarningEnabled
                 configuration.defaultWebpagePreferences.preferredContentMode = WKWebpagePreferences.ContentMode(rawValue: settings.preferredContentMode)!
             }
             
-            configuration.preferences.javaScriptEnabled = settings.javaScriptEnabled
-            if #available(macOS 11.0, *) {
-                configuration.defaultWebpagePreferences.allowsContentJavaScript = settings.javaScriptEnabled
-            }
             if #available(macOS 11.3, *) {
                 configuration.preferences.isTextInteractionEnabled = settings.isTextInteractionEnabled
             }
@@ -262,7 +259,6 @@ public class InAppWebView: WKWebView, WKUIDelegate,
         let configuration = WKWebViewConfiguration()
         // initialzie WKUserContentController here to fix possible "undefined is not an object (evaluating 'window.webkit.messageHandlers')" javascript error
         configuration.userContentController = WKUserContentController()
-        configuration.processPool = WKProcessPoolManager.sharedProcessPool
         
         if let settings = settings {
             configuration.suppressesIncrementalRendering = settings.suppressesIncrementalRendering
@@ -711,11 +707,11 @@ public class InAppWebView: WKWebView, WKUIDelegate,
         }
         
         if newSettingsMap["clearCache"] != nil && newSettings.clearCache {
-            clearCache()
+            plugin?.inAppWebViewManager?.clearAllCache(includeDiskFiles: true, completionHandler: {})
         }
         
         if newSettingsMap["javaScriptEnabled"] != nil && settings?.javaScriptEnabled != newSettings.javaScriptEnabled {
-            configuration.preferences.javaScriptEnabled = newSettings.javaScriptEnabled
+            configuration.defaultWebpagePreferences.allowsContentJavaScript = newSettings.javaScriptEnabled
         }
         
         if #available(macOS 11.0, *) {
@@ -2613,7 +2609,7 @@ if(window.\(JavaScriptBridgeJS.get_JAVASCRIPT_BRIDGE_NAME())[\(_callHandlerID)] 
     }
     
     public func getSelectedText(completionHandler: @escaping (Any?, Error?) -> Void) {
-        if configuration.preferences.javaScriptEnabled {
+        if configuration.defaultWebpagePreferences.allowsContentJavaScript {
             evaluateJavaScript(PluginScriptsUtil.GET_SELECTED_TEXT_JS_SOURCE, completionHandler: completionHandler)
         } else {
             completionHandler(nil, nil)

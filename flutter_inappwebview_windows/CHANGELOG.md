@@ -1,3 +1,8 @@
+## Unreleased
+
+- Release a Windows WebView that finishes creating after its widget is removed without notifying the disposed host. Report native creation failures through Flutter.
+- Refresh the WebView surface size and position when the view's pixel ratio changes, even if its logical size stays the same.
+
 ## 0.7.0-beta.3
 
 - Updated flutter_inappwebview_platform_interface version to ^1.4.0-beta.3

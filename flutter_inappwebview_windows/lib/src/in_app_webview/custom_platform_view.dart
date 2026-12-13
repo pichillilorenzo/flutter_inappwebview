@@ -1,6 +1,5 @@
 import 'package:flutter/services.dart';
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -100,11 +99,8 @@ class CustomFlutterViewControllerValue {
 /// Controls a WebView and provides streams for various change events.
 class CustomPlatformViewController
     extends ValueNotifier<CustomFlutterViewControllerValue> {
-  Completer<void> _creatingCompleter = Completer<void>();
   int _textureId = 0;
   bool _isDisposed = false;
-
-  Future<void> get ready => _creatingCompleter.future;
 
   late MethodChannel _methodChannel;
   late EventChannel _eventChannel;
@@ -120,10 +116,7 @@ class CustomPlatformViewController
     : super(CustomFlutterViewControllerValue.uninitialized());
 
   /// Initializes the underlying platform view.
-  Future<void> initialize({
-    Function(int id)? onPlatformViewCreated,
-    dynamic arguments,
-  }) async {
+  Future<void> initialize({dynamic arguments}) async {
     if (_isDisposed) {
       return;
     }
@@ -131,6 +124,12 @@ class CustomPlatformViewController
       'createInAppWebView',
       arguments,
     ))!;
+
+    // Disposal cannot cancel a native creation that is already in flight.
+    if (_isDisposed) {
+      await _disposeTexture();
+      return;
+    }
 
     _methodChannel = MethodChannel(
       'com.pichillilorenzo/custom_platform_view_$_textureId',
@@ -154,21 +153,25 @@ class CustomPlatformViewController
     });
 
     value = value.copyWith(isInitialized: true);
-
-    _creatingCompleter.complete();
-
-    onPlatformViewCreated?.call(_textureId);
   }
+
+  Future<void> _disposeTexture() =>
+      _pluginChannel.invokeMethod<void>('dispose', {'id': _textureId});
 
   @override
   Future<void> dispose() async {
-    await _creatingCompleter.future;
-    if (!_isDisposed) {
-      _isDisposed = true;
-      await _eventStreamSubscription?.cancel();
-      await _pluginChannel.invokeMethod('dispose', {"id": _textureId});
-    }
+    if (_isDisposed) return;
+    _isDisposed = true;
+    final initialized = value.isInitialized;
     super.dispose();
+    if (!initialized) return;
+
+    _methodChannel.setMethodCallHandler(null);
+    try {
+      await _eventStreamSubscription?.cancel();
+    } finally {
+      await _disposeTexture();
+    }
   }
 
   /// Limits the number of frames per second to the given value.
@@ -296,6 +299,8 @@ class CustomPlatformView extends StatefulWidget {
 class _CustomPlatformViewState extends State<CustomPlatformView>
     with PlatformUtilListener {
   final GlobalKey _key = GlobalKey();
+  double? _scaleFactor;
+  bool _geometryScheduled = false;
   final _downButtons = <int, PointerButton>{};
 
   PointerDeviceKind _pointerKind = PointerDeviceKind.unknown;
@@ -317,13 +322,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
     _platformUtil.addListener(this);
 
-    _controller.initialize(
-      onPlatformViewCreated: (id) {
-        widget.onPlatformViewCreated?.call(id);
-        setState(() {});
-      },
-      arguments: widget.creationParams,
-    );
+    unawaited(_initialize());
 
     _listener = AppLifecycleListener(
       onStateChange: (state) {
@@ -331,17 +330,10 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
           AppLifecycleState.resumed,
           AppLifecycleState.hidden,
         ].contains(state)) {
-          _reportSurfaceSize();
-          _reportWidgetPosition();
+          _reportGeometry();
         }
       },
     );
-
-    // Report initial surface size and widget position
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _reportSurfaceSize();
-      _reportWidgetPosition();
-    });
 
     _cursorSubscription = _controller._cursor.listen((cursor) {
       setState(() {
@@ -350,14 +342,40 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     });
   }
 
+  Future<void> _initialize() async {
+    try {
+      await _controller.initialize(arguments: widget.creationParams);
+    } on PlatformException catch (error, stack) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stack,
+          library: 'flutter_inappwebview_windows',
+          context: ErrorDescription('while creating a Windows WebView'),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    setState(() {});
+    widget.onPlatformViewCreated?.call(_controller._textureId);
+  }
+
   @override
   void onWindowMove() {
-    _reportSurfaceSize();
-    _reportWidgetPosition();
+    _reportGeometry();
   }
 
   @override
   Widget build(BuildContext context) {
+    // A DPI change can leave the logical layout unchanged. Send the initial
+    // geometry and subsequent scale changes once the new layout is available.
+    final scale = widget.scaleFactor ?? MediaQuery.devicePixelRatioOf(context);
+    if (_controller.value.isInitialized && _scaleFactor != scale) {
+      _scaleFactor = scale;
+      _scheduleGeometryReport();
+    }
+
     return Focus(
       autofocus: true,
       focusNode: _focusNode,
@@ -371,8 +389,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
   Widget _buildInner() {
     return NotificationListener<SizeChangedLayoutNotification>(
       onNotification: (notification) {
-        _reportSurfaceSize();
-        _reportWidgetPosition();
+        _scheduleGeometryReport();
         return true;
       },
       child: SizeChangedLayoutNotifier(
@@ -388,13 +405,12 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                   _controller._setCursorPos(ev.localPosition);
                 },
                 onPointerDown: (ev) {
-                  _reportSurfaceSize();
-                  _reportWidgetPosition();
+                  _reportGeometry();
 
                   if (!_focusNode.hasFocus) {
                     _focusNode.requestFocus();
                     Future.delayed(const Duration(milliseconds: 50), () {
-                      if (!_focusNode.hasFocus) {
+                      if (mounted && !_focusNode.hasFocus) {
                         _focusNode.requestFocus();
                       }
                     });
@@ -500,40 +516,33 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
     );
   }
 
-  void _reportSurfaceSize() async {
-    final box = _key.currentContext?.findRenderObject() as RenderBox?;
-    if (box != null) {
-      await _controller.ready;
-      unawaited(
-        _controller._setSize(
-          box.size,
-          widget.scaleFactor ?? window.devicePixelRatio,
-        ),
-      );
-    }
+  // SizeChangedLayoutNotification fires before the parent box has its new size.
+  void _scheduleGeometryReport() {
+    if (_geometryScheduled) return;
+    _geometryScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _geometryScheduled = false;
+      _reportGeometry();
+    });
   }
 
-  void _reportWidgetPosition() async {
+  void _reportGeometry() {
+    final scale = _scaleFactor;
+    if (!mounted || scale == null) return;
     final box = _key.currentContext?.findRenderObject() as RenderBox?;
-    if (box != null) {
-      await _controller.ready;
-      final position = box.localToGlobal(Offset.zero);
-      unawaited(
-        _controller._setPosition(
-          position,
-          widget.scaleFactor ?? window.devicePixelRatio,
-        ),
-      );
-    }
+    if (box == null || !box.attached || !box.hasSize) return;
+
+    unawaited(_controller._setSize(box.size, scale));
+    unawaited(_controller._setPosition(box.localToGlobal(Offset.zero), scale));
   }
 
   @override
   void dispose() {
-    super.dispose();
     _platformUtil.removeListener(this);
     _cursorSubscription?.cancel();
-    _controller.dispose();
+    unawaited(_controller.dispose());
     _focusNode.dispose();
     _listener.dispose();
+    super.dispose();
   }
 }

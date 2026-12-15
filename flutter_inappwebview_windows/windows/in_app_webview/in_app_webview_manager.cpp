@@ -1,6 +1,7 @@
 #include <DispatcherQueue.h>
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
+#include <exception>
 #include <shlobj.h>
 #include <windows.graphics.capture.h>
 
@@ -8,6 +9,7 @@
 #include "../plugin_scripts_js/javascript_bridge_js.h"
 #include "../types/url_request.h"
 #include "../types/user_script.h"
+#include "../utils/defer.h"
 #include "../utils/flutter.h"
 #include "../utils/log.h"
 #include "../utils/string.h"
@@ -34,21 +36,7 @@ namespace flutter_inappwebview_plugin
           return;
         }
 
-        if (!isGraphicsCaptureSessionSupported()) {
-          std::cerr << "Windows::Graphics::Capture::GraphicsCaptureSession is not "
-            "supported."
-            << std::endl;
-          return;
-        }
-
-        graphics_context_ = std::make_unique<GraphicsContext>(rohelper_.get());
-        compositor_ = graphics_context_->CreateCompositor();
-        if (compositor_) {
-          // fix for KernelBase.dll RaiseFailFastException
-          // when app is closing 
-          compositor_->AddRef();
-        }
-        valid_ = graphics_context_->IsValid();
+        dispatcher_queue_thread_id_ = GetCurrentThreadId();
       }
     }
 
@@ -59,6 +47,54 @@ namespace flutter_inappwebview_plugin
     RegisterClass(&windowClass_);
   }
 
+  bool InAppWebViewManager::ensureGraphicsContextInitialized()
+  {
+    // Composition resources must stay on the dispatcher queue's platform thread.
+    if (!rohelper_ || !rohelper_->WinRtAvailable() || !dispatcher_queue_controller_ ||
+      GetCurrentThreadId() != dispatcher_queue_thread_id_) {
+      return false;
+    }
+    if (valid_) {
+      return true;
+    }
+    if (graphics_context_initializing_) {
+      return false;
+    }
+
+    try {
+      auto resetInitializing = defer(nullptr, [](void*) { graphics_context_initializing_ = false; });
+      graphics_context_initializing_ = true;
+
+      if (!isGraphicsCaptureSessionSupported()) {
+        return false;
+      }
+
+      // Registration and HWND-based WebViews do not need these graphics resources.
+      auto graphicsContext = std::make_unique<GraphicsContext>(rohelper_.get());
+      if (!graphicsContext->IsValid()) {
+        return false;
+      }
+      auto compositor = graphicsContext->CreateCompositor();
+      if (!compositor) {
+        return false;
+      }
+
+      graphics_context_ = std::move(graphicsContext);
+      compositor_ = std::move(compositor);
+      // Keep the existing shutdown workaround; resource lifetime is unchanged.
+      compositor_->AddRef();
+      valid_ = true;
+      return true;
+    }
+    catch (winrt::hresult_error const& error) {
+      failedLog(error.code());
+    }
+    catch (std::exception const& error) {
+      std::cerr << "Creating graphics resources failed: " << error.what() << std::endl;
+    }
+    return false;
+  }
+
   void InAppWebViewManager::HandleMethodCall(const flutter::MethodCall<flutter::EncodableValue>& method_call,
     std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result)
   {
@@ -66,12 +102,7 @@ namespace flutter_inappwebview_plugin
     auto& methodName = method_call.method_name();
 
     if (string_equals(methodName, "createInAppWebView")) {
-      if (isSupported()) {
-        createInAppWebView(arguments, std::move(result));
-      }
-      else {
-        result->Error("0", "Creating an InAppWebView instance is not supported! Graphics Context is not valid!");
-      }
+      createInAppWebView(arguments, std::move(result));
     }
     else if (string_equals(methodName, "dispose")) {
       auto id = get_fl_map_value<int64_t>(*arguments, "id");
@@ -108,6 +139,11 @@ namespace flutter_inappwebview_plugin
 
     if (!plugin) {
       result_->Error("0", "Cannot create the InAppWebView instance!");
+      return;
+    }
+
+    if (!ensureGraphicsContextInitialized()) {
+      result_->Error("0", "Creating an InAppWebView instance is not supported! Graphics Context is not valid!");
       return;
     }
 
@@ -232,13 +268,13 @@ namespace flutter_inappwebview_plugin
       return false;
     }
 
-    ABI::Windows::Graphics::Capture::IGraphicsCaptureSessionStatics*
+    winrt::com_ptr<ABI::Windows::Graphics::Capture::IGraphicsCaptureSessionStatics>
       capture_session_statics;
     if (FAILED(rohelper_->GetActivationFactory(
       className,
       __uuidof(
         ABI::Windows::Graphics::Capture::IGraphicsCaptureSessionStatics),
-      (void**)&capture_session_statics))) {
+      capture_session_statics.put_void()))) {
       return false;
     }
 

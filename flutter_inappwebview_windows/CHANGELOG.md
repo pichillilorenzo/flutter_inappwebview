@@ -1,3 +1,7 @@
+## Unreleased
+
+- Defer shared D3D11 and composition graphics resources until the first inline WebView is created on Windows.
+
 ## 0.7.0-beta.3
 
 - Updated flutter_inappwebview_platform_interface version to ^1.4.0-beta.3

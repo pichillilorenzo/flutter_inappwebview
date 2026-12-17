@@ -10,17 +10,11 @@ import Foundation
 extension URLProtectionSpace {
     
     var x509Certificate: Data? {
-        guard let serverTrust = serverTrust else {
+        guard let serverTrust = serverTrust,
+              let certificates = SecTrustCopyCertificateChain(serverTrust) as? [SecCertificate] else {
             return nil
         }
-        
-        var secResult = SecTrustResultType.invalid
-        let secTrustEvaluateStatus = SecTrustEvaluate(serverTrust, &secResult);
-        
-        if secTrustEvaluateStatus == errSecSuccess, let serverCertificate = SecTrustGetCertificateAtIndex(serverTrust, 0) {
-            return serverCertificate.data
-        }
-        return nil
+        return certificates.first?.data
     }
     
     var sslCertificate: SslCertificate? {

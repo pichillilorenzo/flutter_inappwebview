@@ -256,7 +256,7 @@ public class WebViewChannelDelegate: ChannelDelegate {
             }
             break
         case .clearCache:
-            webView?.clearCache()
+            webView?.plugin?.inAppWebViewManager?.clearAllCache(includeDiskFiles: true, completionHandler: {})
             result(true)
             break
         case .scrollTo:
@@ -486,7 +486,7 @@ public class WebViewChannelDelegate: ChannelDelegate {
             break
         case .postWebMessage:
             if let webView = webView {
-                var message = WebMessage.fromMap(map: arguments!["message"] as! [String: Any?])
+                let message = WebMessage.fromMap(map: arguments!["message"] as! [String: Any?])
                 let targetOrigin = arguments!["targetOrigin"] as! String
                 
                 var ports: [WebMessagePort] = []

@@ -2,6 +2,7 @@
 #include "../utils/strconv.h"
 #include "web_resource_response.h"
 
+#include <algorithm>
 #include <Shlwapi.h>
 
 namespace flutter_inappwebview_plugin
@@ -49,9 +50,13 @@ namespace flutter_inappwebview_plugin
           reinterpret_cast<const BYTE*>(postData.data()), static_cast<UINT>(postData.length()));
       }
 
+      // HTTP statuses are three digits (RFC 9110, 100-599) and the WebView2 API takes an int,
+      // so clamp first: a 64-bit value outside that range cannot become a valid status.
+      const int statusCodeInt = static_cast<int>(std::clamp<int64_t>(statusCode.value_or(200), 100, 599));
+
       webViewEnvironment->CreateWebResourceResponse(
         postDataStream.get(),
-        statusCode.value_or(200), // Default to 200 if statusCode is not set
+        statusCodeInt, // Default to 200 if statusCode is not set
         reasonPhrase.has_value() ? utf8_to_wide(reasonPhrase.value()).c_str() : L"OK", // Default to "OK" if reasonPhrase is not set
         nullptr,
         &webResourceResponse);

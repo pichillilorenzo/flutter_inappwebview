@@ -140,6 +140,9 @@ namespace flutter_inappwebview_plugin
     void setPointerButtonState(InAppWebViewPointerEventKind kind, InAppWebViewPointerButton button);
     void sendScroll(double offset, bool horizontal);
     void setScrollDelta(double delta_x, double delta_y);
+    void setHostWindowVisible(bool visible);
+    void notifyParentWindowPositionChanged();
+    void clearWebViewFocus();
     void onSurfaceSizeChanged(SurfaceSizeChangedCallback callback)
     {
       surfaceSizeChangedCallback_ = std::move(callback);
@@ -252,6 +255,13 @@ namespace flutter_inappwebview_plugin
     float scaleFactor_ = 1.0;
     POINT lastCursorPos_ = { 0, 0 };
     VirtualKeyState virtualKeys_;
+    bool hasWebViewFocus_ = false;
+    bool hostWindowVisible_ = true;
+    mutable bool isPaused_ = false;
+    bool gotFocusRegistered_ = false;
+    bool lostFocusRegistered_ = false;
+    EventRegistrationToken gotFocusToken_ = {};
+    EventRegistrationToken lostFocusToken_ = {};
 
     const std::string expectedBridgeSecret = get_uuid();
     bool javaScriptBridgeEnabled = true;

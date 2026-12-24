@@ -1945,6 +1945,29 @@ namespace flutter_inappwebview_plugin
           return S_OK;
         })
       .Get(), nullptr));
+
+    if (webViewController) {
+      if (!gotFocusRegistered_) {
+        gotFocusRegistered_ = SUCCEEDED(webViewController->add_GotFocus(
+          Callback<ICoreWebView2FocusChangedEventHandler>(
+            [this](ICoreWebView2Controller* sender, IUnknown* args) -> HRESULT
+            {
+              hasWebViewFocus_ = true;
+              return S_OK;
+            })
+          .Get(), &gotFocusToken_));
+      }
+      if (!lostFocusRegistered_) {
+        lostFocusRegistered_ = SUCCEEDED(webViewController->add_LostFocus(
+          Callback<ICoreWebView2FocusChangedEventHandler>(
+            [this](ICoreWebView2Controller* sender, IUnknown* args) -> HRESULT
+            {
+              hasWebViewFocus_ = false;
+              return S_OK;
+            })
+          .Get(), &lostFocusToken_));
+      }
+    }
   }
 
   std::optional<std::string> InAppWebView::getUrl() const
@@ -3149,6 +3172,7 @@ namespace flutter_inappwebview_plugin
 
   void InAppWebView::pause() const
   {
+    isPaused_ = true;
     wil::com_ptr<ICoreWebView2_3> webView3;
     if (SUCCEEDED(webView->QueryInterface(IID_PPV_ARGS(&webView3))) && succeededOrLog(webViewController->put_IsVisible(false))) {
       failedLog(webView3->TrySuspend(Callback<ICoreWebView2TrySuspendCompletedHandler>(
@@ -3163,8 +3187,12 @@ namespace flutter_inappwebview_plugin
 
   void InAppWebView::resume() const
   {
+    isPaused_ = false;
     wil::com_ptr<ICoreWebView2_3> webView3;
-    if (SUCCEEDED(webView->QueryInterface(IID_PPV_ARGS(&webView3))) && succeededOrLog(webViewController->put_IsVisible(true))) {
+    if (SUCCEEDED(webView->QueryInterface(IID_PPV_ARGS(&webView3)))) {
+      if (hostWindowVisible_) {
+        succeededOrLog(webViewController->put_IsVisible(true));
+      }
       failedLog(webView3->Resume());
     }
   }
@@ -3614,6 +3642,20 @@ namespace flutter_inappwebview_plugin
         std::cerr << "Setting webview bounds failed." << std::endl;
       }
 
+      HWND webViewHWnd = nullptr;
+      if (succeededOrLog(webViewController->get_ParentWindow(&webViewHWnd)) &&
+          webViewHWnd != nullptr &&
+          (::GetWindowLongPtr(webViewHWnd, GWL_STYLE) & WS_CHILD) != 0) {
+        ::SetWindowPos(
+          webViewHWnd,
+          nullptr,
+          0,
+          0,
+          static_cast<int>(scaled_width),
+          static_cast<int>(scaled_height),
+          SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+      }
+
       if (surfaceSizeChangedCallback_) {
         surfaceSizeChangedCallback_(width, height);
       }
@@ -3631,21 +3673,37 @@ namespace flutter_inappwebview_plugin
       auto scaled_x = static_cast<int>(x * scale_factor);
       auto scaled_y = static_cast<int>(y * scale_factor);
 
-      auto titleBarHeight = ((GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME)) * scale_factor) + GetSystemMetrics(SM_CXPADDEDBORDER);
-      auto borderWidth = (GetSystemMetrics(SM_CXBORDER) + GetSystemMetrics(SM_CXPADDEDBORDER)) * scale_factor;
+      HWND webViewHWnd = nullptr;
+      if (succeededOrLog(webViewController->get_ParentWindow(&webViewHWnd)) &&
+          webViewHWnd != nullptr) {
+        const bool isChildWindow =
+          (::GetWindowLongPtr(webViewHWnd, GWL_STYLE) & WS_CHILD) != 0;
+        if (isChildWindow) {
+          ::SetWindowPos(
+            webViewHWnd,
+            nullptr,
+            scaled_x,
+            scaled_y,
+            0,
+            0,
+            SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+          webViewController->NotifyParentWindowPositionChanged();
+        }
+        else {
+          auto titleBarHeight = ((GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME)) * scale_factor) + GetSystemMetrics(SM_CXPADDEDBORDER);
+          auto borderWidth = (GetSystemMetrics(SM_CXBORDER) + GetSystemMetrics(SM_CXPADDEDBORDER)) * scale_factor;
 
-      RECT flutterWindowRect;
-      HWND flutterWindowHWnd = plugin->registrar->GetView()->GetNativeWindow();
-      GetWindowRect(flutterWindowHWnd, &flutterWindowRect);
+          RECT flutterWindowRect;
+          HWND flutterWindowHWnd = plugin->registrar->GetView()->GetNativeWindow();
+          GetWindowRect(flutterWindowHWnd, &flutterWindowRect);
 
-      HWND webViewHWnd;
-      if (succeededOrLog(webViewController->get_ParentWindow(&webViewHWnd))) {
-        ::SetWindowPos(webViewHWnd,
-          nullptr,
-          static_cast<int>(flutterWindowRect.left + scaled_x - borderWidth),
-          static_cast<int>(flutterWindowRect.top + scaled_y - titleBarHeight),
-          0, 0,
-          SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+          ::SetWindowPos(webViewHWnd,
+            nullptr,
+            static_cast<int>(flutterWindowRect.left + scaled_x - borderWidth),
+            static_cast<int>(flutterWindowRect.top + scaled_y - titleBarHeight),
+            0, 0,
+            SWP_NOZORDER | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
       }
     }
   }
@@ -3729,6 +3787,10 @@ namespace flutter_inappwebview_plugin
               (UINT32)0, (UINT32)1024));
           pInfo->put_PixelLocationRaw(point);
           pInfo->put_TouchContactRaw(rect);
+          if (eventKind == InAppWebViewPointerEventKind::Down &&
+              !hasWebViewFocus_ && webViewController) {
+            webViewController->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+          }
           webViewCompositionController->SendPointerInput(event, pInfo.get());
         }
       }
@@ -3744,7 +3806,7 @@ namespace flutter_inappwebview_plugin
     COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS eventVirtualKeys_ = COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE;
     COREWEBVIEW2_MOUSE_EVENT_KIND eventKind;
     UINT32 mouseData = 0;
-    POINT point = { 0, 0 };;
+    POINT point = { 0, 0 };
 
     switch (kind) {
     case InAppWebViewPointerEventKind::Down:
@@ -3766,6 +3828,9 @@ namespace flutter_inappwebview_plugin
       }
       eventVirtualKeys_ = virtualKeys_.state();
       point = lastCursorPos_;
+      if (!hasWebViewFocus_ && webViewController) {
+        webViewController->MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
+      }
       break;
     case InAppWebViewPointerEventKind::Up:
       switch (button) {
@@ -3795,6 +3860,56 @@ namespace flutter_inappwebview_plugin
     }
 
     webViewCompositionController->SendMouseInput(eventKind, eventVirtualKeys_, mouseData, point);
+  }
+
+  void InAppWebView::setHostWindowVisible(bool visible)
+  {
+    hostWindowVisible_ = visible;
+    if (!webViewController) {
+      return;
+    }
+    HWND webViewHWnd = nullptr;
+    if (succeededOrLog(webViewController->get_ParentWindow(&webViewHWnd)) &&
+        webViewHWnd != nullptr && !visible) {
+      ::ShowWindow(webViewHWnd, SW_HIDE);
+    }
+    if (!visible) {
+      hasWebViewFocus_ = false;
+      webViewController->put_IsVisible(FALSE);
+    }
+    else if (!isPaused_) {
+      webViewController->put_IsVisible(TRUE);
+    }
+  }
+
+  void InAppWebView::notifyParentWindowPositionChanged()
+  {
+    if (webViewController) {
+      webViewController->NotifyParentWindowPositionChanged();
+    }
+  }
+
+  void InAppWebView::clearWebViewFocus()
+  {
+    hasWebViewFocus_ = false;
+    if (!webViewController || !plugin || !plugin->registrar ||
+        !plugin->registrar->GetView()) {
+      return;
+    }
+    HWND flutterViewHWnd = plugin->registrar->GetView()->GetNativeWindow();
+    if (flutterViewHWnd == nullptr || !::IsWindow(flutterViewHWnd)) {
+      return;
+    }
+    HWND webViewHWnd = nullptr;
+    if (!succeededOrLog(webViewController->get_ParentWindow(&webViewHWnd)) ||
+        webViewHWnd == nullptr) {
+      return;
+    }
+    HWND focused = ::GetFocus();
+    if (focused != nullptr &&
+        (focused == webViewHWnd || ::IsChild(webViewHWnd, focused))) {
+      ::SetFocus(flutterViewHWnd);
+    }
   }
 
   void InAppWebView::sendScroll(double delta, bool horizontal)
@@ -4126,6 +4241,16 @@ namespace flutter_inappwebview_plugin
     userContentController = nullptr;
     if (webView) {
       failedLog(webView->Stop());
+    }
+    if (webViewController) {
+      if (gotFocusRegistered_) {
+        webViewController->remove_GotFocus(gotFocusToken_);
+        gotFocusRegistered_ = false;
+      }
+      if (lostFocusRegistered_) {
+        webViewController->remove_LostFocus(lostFocusToken_);
+        lostFocusRegistered_ = false;
+      }
     }
     HWND parentWindow = nullptr;
     if (webViewCompositionController && webViewController && succeededOrLog(webViewController->get_ParentWindow(&parentWindow))) {

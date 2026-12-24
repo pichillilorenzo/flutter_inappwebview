@@ -123,7 +123,12 @@ namespace flutter_inappwebview_plugin
     RECT bounds;
     GetClientRect(plugin->registrar->GetView()->GetNativeWindow(), &bounds);
 
-    auto hwnd = CreateWindowEx(0, windowClass_.lpszClassName, L"", 0, 0,
+    // Create the host as a child of the Flutter view so it stays clipped/hidden
+    // with the runner window (preventing invisible desktop click-blocking overlays
+    // when minimized or hidden) and never competes for top-level foreground
+    // activation (preventing HTML input focus loss / odd-even toggle clicks).
+    auto hwnd = CreateWindowEx(0, windowClass_.lpszClassName, L"",
+      WS_CHILD | WS_CLIPSIBLINGS, 0,
       0, bounds.right - bounds.left, bounds.bottom - bounds.top,
       plugin->registrar->GetView()->GetNativeWindow(),
       nullptr,
@@ -248,6 +253,34 @@ namespace flutter_inappwebview_plugin
     }
 
     return !!is_supported;
+  }
+
+  void InAppWebViewManager::setHostWindowVisible(bool visible)
+  {
+    for (auto& kv : webViews) {
+      if (kv.second && kv.second->view) {
+        kv.second->view->setHostWindowVisible(visible);
+      }
+    }
+    for (auto& kv : keepAliveWebViews) {
+      if (kv.second && kv.second->view) {
+        kv.second->view->setHostWindowVisible(visible);
+      }
+    }
+  }
+
+  void InAppWebViewManager::notifyParentWindowPositionChanged()
+  {
+    for (auto& kv : webViews) {
+      if (kv.second && kv.second->view) {
+        kv.second->view->notifyParentWindowPositionChanged();
+      }
+    }
+    for (auto& kv : keepAliveWebViews) {
+      if (kv.second && kv.second->view) {
+        kv.second->view->notifyParentWindowPositionChanged();
+      }
+    }
   }
 
   InAppWebViewManager::~InAppWebViewManager()

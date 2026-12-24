@@ -65,6 +65,33 @@ namespace flutter_inappwebview_plugin
   {
     std::optional<LRESULT> result = std::nullopt;
 
+    if (inAppWebViewManager && registrar && registrar->GetView()) {
+      HWND viewHwnd = registrar->GetView()->GetNativeWindow();
+      HWND rootHwnd = viewHwnd ? ::GetAncestor(viewHwnd, GA_ROOT) : nullptr;
+      if (rootHwnd == nullptr || hWnd == rootHwnd) {
+        switch (message) {
+        case WM_SIZE:
+          if (wParam == SIZE_MINIMIZED) {
+            inAppWebViewManager->setHostWindowVisible(false);
+          }
+          else if (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) {
+            inAppWebViewManager->setHostWindowVisible(true);
+          }
+          break;
+        case WM_SHOWWINDOW:
+          inAppWebViewManager->setHostWindowVisible(wParam != FALSE);
+          break;
+        case WM_MOVE:
+        case WM_MOVING:
+        case WM_EXITSIZEMOVE:
+          inAppWebViewManager->notifyParentWindowPositionChanged();
+          break;
+        default:
+          break;
+        }
+      }
+    }
+
     if (platformUtil) {
       result = platformUtil->HandleWindowProc(hWnd, message, wParam, lParam);
     }

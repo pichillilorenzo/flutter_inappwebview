@@ -21,6 +21,7 @@ namespace flutter_inappwebview_plugin
   constexpr auto kMethodSetPointerButton = "setPointerButton";
   constexpr auto kMethodSetScrollDelta = "setScrollDelta";
   constexpr auto kMethodSetFpsLimit = "setFpsLimit";
+  constexpr auto kMethodClearFocus = "clearFocus";
 
   constexpr auto kEventType = "type";
   constexpr auto kEventValue = "value";
@@ -329,6 +330,12 @@ namespace flutter_inappwebview_plugin
       if (const auto value = std::get_if<int32_t>(method_call.arguments())) {
         texture_bridge_->SetFpsLimit(*value == 0 ? std::nullopt
           : std::make_optional(*value));
+        return result->Success();
+      }
+    }
+    else if (method_name.compare(kMethodClearFocus) == 0) {
+      if (view) {
+        view->clearWebViewFocus();
         return result->Success();
       }
     }

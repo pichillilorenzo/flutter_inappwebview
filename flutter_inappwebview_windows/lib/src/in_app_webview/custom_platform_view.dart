@@ -263,6 +263,17 @@ class CustomPlatformViewController
       scaleFactor,
     ]);
   }
+
+  /// Releases native WebView2 Win32 focus back to the Flutter view when
+  /// another Flutter widget takes focus.
+  Future<void> _clearFocus() async {
+    if (_isDisposed || !value.isInitialized) {
+      return;
+    }
+    try {
+      await _methodChannel.invokeMethod('clearFocus');
+    } catch (_) {}
+  }
 }
 
 class CustomPlatformView extends StatefulWidget {
@@ -363,7 +374,11 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
       focusNode: _focusNode,
       canRequestFocus: true,
       debugLabel: "flutter_inappwebview_windows_custom_platform_view",
-      onFocusChange: (focused) {},
+      onFocusChange: (focused) {
+        if (!focused && _controller.value.isInitialized) {
+          unawaited(_controller._clearFocus());
+        }
+      },
       child: SizedBox.expand(key: _key, child: _buildInner()),
     );
   }
@@ -393,11 +408,6 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
 
                   if (!_focusNode.hasFocus) {
                     _focusNode.requestFocus();
-                    Future.delayed(const Duration(milliseconds: 50), () {
-                      if (!_focusNode.hasFocus) {
-                        _focusNode.requestFocus();
-                      }
-                    });
                   }
 
                   _pointerKind = ev.kind;
@@ -411,6 +421,10 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                     );
                     return;
                   }
+                  // Sync pointer coordinates before mouse-down so first clicks
+                  // without a prior hover event hit the exact element instead
+                  // of stale lastCursorPos_.
+                  _controller._setCursorPos(ev.localPosition);
                   final button = _getButton(ev.buttons);
                   _downButtons[ev.pointer] = button;
                   _controller._setPointerButtonState(
@@ -430,6 +444,7 @@ class _CustomPlatformViewState extends State<CustomPlatformView>
                     );
                     return;
                   }
+                  _controller._setCursorPos(ev.localPosition);
                   final button = _downButtons.remove(ev.pointer);
                   if (button != null) {
                     _controller._setPointerButtonState(

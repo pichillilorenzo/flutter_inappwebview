@@ -65,11 +65,13 @@ namespace flutter_inappwebview_plugin
       Microsoft::WRL::Callback<ABI::Windows::Foundation::ITypedEventHandler<
       ABI::Windows::Graphics::Capture::Direct3D11CaptureFramePool*,
       IInspectable*>>(
-        [this](ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool*
+        [weak = weak_from_this()](ABI::Windows::Graphics::Capture::IDirect3D11CaptureFramePool*
           pool,
           IInspectable* args) -> HRESULT
         {
-          OnFrameArrived();
+          if (auto bridge = weak.lock()) {
+            bridge->OnFrameArrived();
+          }
           return S_OK;
         })
       .Get(),
@@ -87,6 +89,35 @@ namespace flutter_inappwebview_plugin
     }
 
     return false;
+  }
+
+  void TextureBridge::Shutdown()
+  {
+    // Drain active capture and texture reads under the same lock. Keep the
+    // published surface alive and close WinRT capture outside the lock.
+    decltype(frame_pool_) pool;
+    decltype(capture_session_) session;
+    decltype(capture_item_) item;
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      is_running_ = false;
+      frame_available_ = nullptr;
+      pool = std::move(frame_pool_);
+      session = std::move(capture_session_);
+      item = std::move(capture_item_);
+    }
+
+    if (pool) {
+      pool->remove_FrameArrived(on_frame_arrived_token_);
+    }
+    if (session) {
+      if (auto closable = session.try_as<ABI::Windows::Foundation::IClosable>()) {
+        closable->Close();
+      }
+    }
+    if (item) {
+      item->remove_Closed(on_closed_token_);
+    }
   }
 
   void TextureBridge::Stop()

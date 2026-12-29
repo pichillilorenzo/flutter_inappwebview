@@ -33,9 +33,9 @@ namespace flutter_inappwebview_plugin
     void UnregisterMethodCallHandler() const;
   private:
     HWND hwnd_;
-    std::unique_ptr<flutter::TextureVariant> flutter_texture_;
-    std::unique_ptr<TextureBridge> texture_bridge_;
-    std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> event_sink_;
+    std::shared_ptr<flutter::TextureVariant> flutter_texture_;
+    std::shared_ptr<TextureBridge> texture_bridge_;
+    std::shared_ptr<flutter::EventSink<flutter::EncodableValue>> event_sink_;
     std::unique_ptr<flutter::EventChannel<flutter::EncodableValue>>
       event_channel_;
     std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
@@ -48,13 +48,5 @@ namespace flutter_inappwebview_plugin
       const flutter::MethodCall<flutter::EncodableValue>& method_call,
       std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
     void RegisterEventHandlers();
-
-    template <typename T>
-    void EmitEvent(const T& value)
-    {
-      if (event_sink_) {
-        event_sink_->Success(value);
-      }
-    }
   };
 }

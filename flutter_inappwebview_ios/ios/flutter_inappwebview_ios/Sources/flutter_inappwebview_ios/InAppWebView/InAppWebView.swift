@@ -2664,7 +2664,12 @@ public class InAppWebView: WKWebView, UIScrollViewDelegate, WKUIDelegate,
         
         let callback = WebViewChannelDelegate.CreateWindowCallback()
         callback.nonNullSuccess = { (handledByClient: Bool) in
-            return !handledByClient
+            if !handledByClient {
+                // The app explicitly rejected the new window, so discard it
+                // without loading the request in the current WebView.
+                inAppWebViewManager?.windowWebViews.removeValue(forKey: windowId)
+            }
+            return false
         }
         callback.defaultBehaviour = { [weak self] (handledByClient: Bool?) in
             if inAppWebViewManager?.windowWebViews[windowId] != nil {

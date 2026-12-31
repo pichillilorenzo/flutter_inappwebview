@@ -859,7 +859,9 @@ public class WebViewChannelDelegate: ChannelDelegate {
         override init() {
             super.init()
             self.decodeResult = { (obj: Any?) in
-                return obj is Bool && obj as! Bool
+                // nil means that the event has not been handled by the app,
+                // which is different from explicitly returning false.
+                return obj as? Bool
             }
         }
     }

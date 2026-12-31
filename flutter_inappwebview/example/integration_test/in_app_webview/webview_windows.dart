@@ -48,6 +48,72 @@ void webViewWindows() {
       await expectLater(pageLoaded.future, completes);
     }, skip: shouldSkipTest1);
 
+    final shouldSkipTestReturnFalse =
+        kIsWeb ||
+        ![
+          TargetPlatform.iOS,
+          TargetPlatform.macOS,
+        ].contains(defaultTargetPlatform);
+
+    skippableTestWidgets(
+      'onCreateWindow return false does not load the request',
+      (WidgetTester tester) async {
+        final Completer<InAppWebViewController> controllerCompleter =
+            Completer<InAppWebViewController>();
+        final Completer<void> pageLoaded = Completer<void>();
+        final Completer<void> onCreateWindowCompleter = Completer<void>();
+        final List<String> loadedUrls = [];
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: InAppWebView(
+              key: GlobalKey(),
+              initialUrlRequest: URLRequest(url: TEST_URL_ABOUT_BLANK),
+              initialSettings: InAppWebViewSettings(
+                javaScriptCanOpenWindowsAutomatically: true,
+                supportMultipleWindows: true,
+              ),
+              onWebViewCreated: (controller) {
+                controllerCompleter.complete(controller);
+              },
+              onLoadStart: (controller, url) {
+                loadedUrls.add(url.toString());
+              },
+              onLoadStop: (controller, url) {
+                if (!pageLoaded.isCompleted) {
+                  pageLoaded.complete();
+                }
+              },
+              onCreateWindow: (controller, createWindowAction) async {
+                onCreateWindowCompleter.complete();
+                return false;
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final InAppWebViewController controller =
+            await controllerCompleter.future;
+        await pageLoaded.future;
+        loadedUrls.clear();
+
+        await controller.evaluateJavascript(
+          source: 'window.open("$TEST_URL_1", "_blank"); null;',
+        );
+        await onCreateWindowCompleter.future;
+        // Give the WebView enough time to start an unwanted navigation.
+        await Future.delayed(const Duration(seconds: 2));
+
+        expect(loadedUrls, isEmpty);
+        expect(
+          (await controller.getUrl())?.toString(),
+          TEST_URL_ABOUT_BLANK.toString(),
+        );
+      },
+      skip: shouldSkipTestReturnFalse,
+    );
+
     final shouldSkipTest2 =
         kIsWeb ||
         !InAppWebView.isPropertySupported(

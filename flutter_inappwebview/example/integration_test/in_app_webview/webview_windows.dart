@@ -49,7 +49,11 @@ void webViewWindows() {
     }, skip: shouldSkipTest1);
 
     final shouldSkipTestReturnFalse =
-        kIsWeb || defaultTargetPlatform != TargetPlatform.iOS;
+        kIsWeb ||
+        ![
+          TargetPlatform.iOS,
+          TargetPlatform.macOS,
+        ].contains(defaultTargetPlatform);
 
     skippableTestWidgets(
       'onCreateWindow return false does not load the request',

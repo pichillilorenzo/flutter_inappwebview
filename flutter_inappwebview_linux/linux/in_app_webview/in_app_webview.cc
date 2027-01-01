@@ -3699,35 +3699,6 @@ void* InAppWebView::GetCurrentEglImage(uint32_t* out_width, uint32_t* out_height
 
 void InAppWebView::SetOnFrameAvailable(std::function<void()> callback) {
   on_frame_available_ = std::move(callback);
-  
-#ifdef HAVE_WPE_PLATFORM
-  // Force WPE to render a new frame by triggering a resize.
-  // This is needed because:
-  // 1. The first frame may have been rendered before this callback was set
-  // 2. We release buffers immediately in OnWpePlatformBufferRendered, so
-  //    old EGL images may be invalid
-  // 3. A resize notification causes WPE to re-render with the current content
-  //
-  // We use g_idle_add to defer this slightly, ensuring the texture registration
-  // is complete before we trigger the new frame.
-  if (on_frame_available_ && wpe_toplevel_ != nullptr) {
-    WPEToplevel* toplevel = wpe_toplevel_;
-    int w = width_;
-    int h = height_;
-    g_idle_add_full(G_PRIORITY_HIGH, [](gpointer user_data) -> gboolean {
-      auto* data = static_cast<std::tuple<WPEToplevel*, int, int>*>(user_data);
-      WPEToplevel* tl = std::get<0>(*data);
-      int width = std::get<1>(*data);
-      int height = std::get<2>(*data);
-      // Trigger a resize to force WPE to render a new frame
-      if (tl != nullptr) {
-        wpe_toplevel_resize(tl, width, height);
-      }
-      delete data;
-      return G_SOURCE_REMOVE;
-    }, new std::tuple<WPEToplevel*, int, int>(toplevel, w, h), nullptr);
-  }
-#endif
 }
 
 void InAppWebView::SetOnCursorChanged(std::function<void(const std::string&)> callback) {
